@@ -1,0 +1,19 @@
+name: PR Guard
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+jobs:
+  validate-pr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Validar título con formato Conventional + Ticket
+        run: |
+          TITLE="${{ github.event.pull_request.title }}"
+          if [[ ! "$TITLE" =~ ^(feat|fix|chore|docs|test|refactor)\(FAM-[0-9]+\):\ .+ ]]; then
+            echo "Error: El título del PR debe seguir el formato 'feat(FAM-01): descripción corta'"
+            exit 1
+          fi
+          echo "Título válido: $TITLE"
