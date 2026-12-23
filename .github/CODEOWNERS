@@ -1,0 +1,12 @@
+# Frontend, UI y spritesheets
+/apps/web/              @davidLM20
+/docs/DESIGN_SYSTEM.md  @davidLM20
+
+# Backend, base de datos y Docker
+/apps/api/              @davidLM20
+/docker-compose.yml     @davidLM20
+
+# Contratos compartidos, CI y reglas de agentes
+/packages/shared/       @davidLM20
+/.github/               @davidLM20
+/.agents/               @davidLM20
