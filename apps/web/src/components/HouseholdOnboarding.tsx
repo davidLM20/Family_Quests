@@ -96,11 +96,13 @@ export function HouseholdOnboarding({
         </button>
       </header>
 
-      <div className="mt-6 grid grid-cols-2 gap-3" role="tablist">
+      <fieldset
+        className="mt-6 grid grid-cols-2 gap-3"
+        aria-label="Opciones de hogar"
+      >
         <button
           type="button"
-          role="tab"
-          aria-selected={mode === "create"}
+          aria-pressed={mode === "create"}
           onClick={() => {
             setMode("create");
             setErrorMessage(null);
@@ -115,8 +117,7 @@ export function HouseholdOnboarding({
         </button>
         <button
           type="button"
-          role="tab"
-          aria-selected={mode === "join"}
+          aria-pressed={mode === "join"}
           onClick={() => {
             setMode("join");
             setErrorMessage(null);
@@ -129,7 +130,7 @@ export function HouseholdOnboarding({
         >
           Unirme
         </button>
-      </div>
+      </fieldset>
 
       <form onSubmit={(e) => void handleSubmit(e)} className="mt-6 space-y-4">
         {mode === "create" ? (
@@ -205,7 +206,7 @@ export function HouseholdOnboarding({
         <button
           type="submit"
           disabled={submitting}
-          className="min-h-[44px] w-full cursor-pointer rounded-xl border-2 border-[#46A302] border-b-4 bg-[#58CC02] px-4 py-3 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+          className="min-h-[44px] w-full cursor-pointer rounded-xl border-2 border-[#1E5400] border-b-4 bg-[#2E7D00] px-4 py-3 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none motion-reduce:active:translate-y-0"
         >
           {submitting
             ? "Guardando..."

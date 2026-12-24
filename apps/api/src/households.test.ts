@@ -1,15 +1,23 @@
 import { householdDetailResponseSchema } from "@family-quests/shared";
+import { DrizzleQueryError } from "drizzle-orm/errors";
 import { SignJWT } from "jose";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.js";
+import type { Database } from "./db/index.js";
 import {
   type AuthVerifier,
   createSupabaseJwtVerifier,
 } from "./middleware/auth.js";
-import { createInMemoryHouseholdRepository } from "./repositories/household.js";
+import {
+  AlreadyInHouseholdError,
+  createDrizzleHouseholdRepository,
+  createInMemoryHouseholdRepository,
+} from "./repositories/household.js";
 
 const USER_A_ID = "11111111-1111-4111-8111-111111111111";
 const USER_B_ID = "22222222-2222-4222-8222-222222222222";
+const HOUSEHOLD_ID = "33333333-3333-4333-8333-333333333333";
+const MEMBER_ID = "44444444-4444-4444-8444-444444444444";
 
 const TOKEN_MAP: Record<string, string> = {
   "token-user-a": USER_A_ID,
@@ -196,16 +204,162 @@ describe("Households API (/households/*)", () => {
     expect(duplicateJoinResponse.status).toBe(409);
   });
 
-  it("valida JWT firmados con SUPABASE_JWT_SECRET usando createSupabaseJwtVerifier", async () => {
+  it("valida JWT HS256 firmados con SUPABASE_JWT_SECRET y rechaza tokens sin aud/role authenticated", async () => {
     const secret = "test-supabase-jwt-secret-value";
+    const encodedSecret = new TextEncoder().encode(secret);
     const verifier = createSupabaseJwtVerifier(secret);
-    const validToken = await new SignJWT({})
+
+    const validToken = await new SignJWT({ role: "authenticated" })
+      .setProtectedHeader({ alg: "HS256" })
+      .setAudience("authenticated")
+      .setSubject(USER_A_ID)
+      .setExpirationTime("1h")
+      .sign(encodedSecret);
+
+    const missingClaimsToken = await new SignJWT({})
       .setProtectedHeader({ alg: "HS256" })
       .setSubject(USER_A_ID)
       .setExpirationTime("1h")
-      .sign(new TextEncoder().encode(secret));
+      .sign(encodedSecret);
+
+    const wrongAlgToken = await new SignJWT({ role: "authenticated" })
+      .setProtectedHeader({ alg: "HS512" })
+      .setAudience("authenticated")
+      .setSubject(USER_A_ID)
+      .setExpirationTime("1h")
+      .sign(encodedSecret);
 
     expect(await verifier(validToken)).toEqual({ userId: USER_A_ID });
+    expect(await verifier(missingClaimsToken)).toBeNull();
+    expect(await verifier(wrongAlgToken)).toBeNull();
     expect(await verifier("not-a-jwt")).toBeNull();
+  });
+});
+
+describe("createDrizzleHouseholdRepository error mapping", () => {
+  it("reintenta inviteCode ante DrizzleQueryError 23505 en households_invite_code_unique", async () => {
+    const createdAt = new Date("2026-01-15T12:30:00.000Z");
+    const inviteCollisionError = new DrizzleQueryError(
+      "INSERT INTO households",
+      [],
+      Object.assign(new Error("duplicate key value"), {
+        code: "23505",
+        constraint_name: "households_invite_code_unique",
+      }),
+    );
+
+    const transactionMock = vi
+      .fn()
+      .mockRejectedValueOnce(inviteCollisionError)
+      .mockResolvedValueOnce({
+        household: {
+          id: HOUSEHOLD_ID,
+          name: "Casa López",
+          inviteCode: "RETRY123",
+          createdAt: createdAt.toISOString(),
+        },
+        members: [
+          {
+            id: MEMBER_ID,
+            householdId: HOUSEHOLD_ID,
+            userId: USER_A_ID,
+            displayName: "Ana",
+            companionId: null,
+            companionChangedAt: null,
+            xp: 0,
+            coins: 0,
+          },
+        ],
+      });
+
+    const mockDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [],
+          }),
+        }),
+      }),
+      transaction: transactionMock,
+    } as unknown as Database;
+
+    const repo = createDrizzleHouseholdRepository(() => mockDb);
+    const result = await repo.createWithMember({
+      userId: USER_A_ID,
+      name: "Casa López",
+      displayName: "Ana",
+    });
+
+    expect(transactionMock).toHaveBeenCalledTimes(2);
+    expect(result.household.inviteCode).toBe("RETRY123");
+  });
+
+  it("traduce DrizzleQueryError 23505 en members_user_id_unique a AlreadyInHouseholdError en createWithMember y joinByInviteCode", async () => {
+    const userUniqueError = new DrizzleQueryError(
+      "INSERT INTO members",
+      [],
+      Object.assign(new Error("duplicate key value"), {
+        code: "23505",
+        constraint_name: "members_user_id_unique",
+      }),
+    );
+
+    const createMockDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [],
+          }),
+        }),
+      }),
+      transaction: vi.fn().mockRejectedValue(userUniqueError),
+    } as unknown as Database;
+
+    const createRepo = createDrizzleHouseholdRepository(() => createMockDb);
+    await expect(
+      createRepo.createWithMember({
+        userId: USER_A_ID,
+        name: "Casa López",
+        displayName: "Ana",
+      }),
+    ).rejects.toBeInstanceOf(AlreadyInHouseholdError);
+
+    let selectCall = 0;
+    const joinMockDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              selectCall += 1;
+              if (selectCall === 1) {
+                return [];
+              }
+              return [
+                {
+                  id: HOUSEHOLD_ID,
+                  name: "Casa López",
+                  inviteCode: "ABCD1234",
+                  createdAt: new Date("2026-01-15T12:30:00.000Z"),
+                },
+              ];
+            },
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: async () => {
+          throw userUniqueError;
+        },
+      }),
+    } as unknown as Database;
+
+    const joinRepo = createDrizzleHouseholdRepository(() => joinMockDb);
+    await expect(
+      joinRepo.joinByInviteCode({
+        userId: USER_A_ID,
+        inviteCode: "ABCD1234",
+        displayName: "Ana",
+      }),
+    ).rejects.toBeInstanceOf(AlreadyInHouseholdError);
   });
 });

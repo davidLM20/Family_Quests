@@ -1,6 +1,6 @@
 import type { HouseholdDetailResponse } from "@family-quests/shared";
 import type { Session } from "@supabase/supabase-js";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getMyHousehold } from "./api/household.js";
 import { AuthForm } from "./components/AuthForm.js";
 import { HouseholdOnboarding } from "./components/HouseholdOnboarding.js";
@@ -22,6 +22,12 @@ export function App() {
   const [householdState, setHouseholdState] = useState<HouseholdState>({
     status: "idle",
   });
+
+  const accessTokenRef = useRef<string | null>(null);
+  accessTokenRef.current = session?.access_token ?? null;
+
+  const requestIdRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!supabase) {
@@ -52,15 +58,35 @@ export function App() {
   }, []);
 
   const loadHousehold = useCallback(async (accessToken: string) => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const requestId = requestIdRef.current + 1;
+    requestIdRef.current = requestId;
+
     setHouseholdState({ status: "loading" });
     try {
-      const detail = await getMyHousehold(API_URL, accessToken);
+      const detail = await getMyHousehold(
+        API_URL,
+        accessToken,
+        fetch,
+        controller.signal,
+      );
+      if (requestIdRef.current !== requestId) {
+        return;
+      }
       if (!detail) {
         setHouseholdState({ status: "empty" });
         return;
       }
       setHouseholdState({ status: "ready", data: detail });
     } catch (error) {
+      if (
+        requestIdRef.current !== requestId ||
+        (error instanceof DOMException && error.name === "AbortError")
+      ) {
+        return;
+      }
       setHouseholdState({
         status: "error",
         message:
@@ -71,13 +97,29 @@ export function App() {
     }
   }, []);
 
+  const userId = session?.user.id ?? null;
+
+  // Trigger household fetch only when the authenticated user changes, not on token refreshes.
   useEffect(() => {
-    if (!session) {
+    if (!userId) {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      requestIdRef.current += 1;
       setHouseholdState({ status: "idle" });
       return;
     }
-    void loadHousehold(session.access_token);
-  }, [session, loadHousehold]);
+
+    const token = accessTokenRef.current;
+    if (token) {
+      void loadHousehold(token);
+    }
+
+    return () => {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      requestIdRef.current += 1;
+    };
+  }, [userId, loadHousehold]);
 
   const handleSignOut = () => {
     if (!supabase) {
@@ -89,7 +131,7 @@ export function App() {
   return (
     <main className="min-h-screen bg-[#F7F8FA] px-4 py-12 text-[#1F2937]">
       {!supabase && (
-        <section className="mx-auto max-w-md rounded-2xl border-2 border-[#E5E7EB] border-b-4 bg-white p-6 space-y-3">
+        <section className="mx-auto max-w-md space-y-3 rounded-2xl border-2 border-[#E5E7EB] border-b-4 bg-white p-6">
           <h1 className="text-2xl font-extrabold tracking-tight text-[#1F2937]">
             Family Quests
           </h1>
@@ -161,7 +203,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => void loadHousehold(session.access_token)}
-                  className="min-h-[44px] flex-1 cursor-pointer rounded-xl border-2 border-[#46A302] border-b-4 bg-[#58CC02] px-4 py-3 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+                  className="min-h-[44px] flex-1 cursor-pointer rounded-xl border-2 border-[#1E5400] border-b-4 bg-[#2E7D00] px-4 py-3 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
                 >
                   Reintentar
                 </button>

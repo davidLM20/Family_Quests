@@ -1,5 +1,5 @@
 import type { HouseholdDetailResponse } from "@family-quests/shared";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface HouseholdViewProps {
   detail: HouseholdDetailResponse;
@@ -13,12 +13,27 @@ export function HouseholdView({
   onSignOut,
 }: HouseholdViewProps) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleCopyInviteCode = async () => {
     try {
       await navigator.clipboard.writeText(detail.household.inviteCode);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 2000);
     } catch {
       setCopied(false);
     }
@@ -45,7 +60,7 @@ export function HouseholdView({
           </button>
         </header>
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] p-4">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#F7F8FA] p-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-[#4B5563]">
               Código de invitación
@@ -58,7 +73,7 @@ export function HouseholdView({
           <button
             type="button"
             onClick={() => void handleCopyInviteCode()}
-            className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#46A302] border-b-4 bg-[#58CC02] px-4 py-2 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+            className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#1E5400] border-b-4 bg-[#2E7D00] px-4 py-2 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
           >
             {copied ? "Copiado" : "Copiar código"}
           </button>
@@ -85,7 +100,7 @@ export function HouseholdView({
                   <p className="truncate text-sm font-bold text-[#1F2937]">
                     {member.displayName}
                     {isCurrentUser && (
-                      <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-[#2E7D00]">
+                      <span className="ml-2 rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-[#2E7D00]">
                         Tú
                       </span>
                     )}

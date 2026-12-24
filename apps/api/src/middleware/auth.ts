@@ -21,8 +21,15 @@ export function createSupabaseJwtVerifier(secret?: string): AuthVerifier {
 
     try {
       const encodedSecret = new TextEncoder().encode(jwtSecret);
-      const { payload } = await jwtVerify(token, encodedSecret);
-      if (typeof payload.sub !== "string" || !UUID_REGEX.test(payload.sub)) {
+      const { payload } = await jwtVerify(token, encodedSecret, {
+        algorithms: ["HS256"],
+        audience: "authenticated",
+      });
+      if (
+        payload.role !== "authenticated" ||
+        typeof payload.sub !== "string" ||
+        !UUID_REGEX.test(payload.sub)
+      ) {
         return null;
       }
 

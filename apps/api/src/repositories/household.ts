@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import type {
   Household,
   HouseholdDetailResponse,
@@ -38,13 +38,12 @@ export interface HouseholdRepository {
 
 const INVITE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 const INVITE_CODE_LENGTH = 8;
+const MAX_INVITE_CODE_ATTEMPTS = 5;
 
 export function generateInviteCode(): string {
-  const bytes = randomBytes(INVITE_CODE_LENGTH);
   let code = "";
   for (let i = 0; i < INVITE_CODE_LENGTH; i += 1) {
-    const byte = bytes[i] ?? 0;
-    code += INVITE_ALPHABET[byte % INVITE_ALPHABET.length];
+    code += INVITE_ALPHABET[randomInt(0, INVITE_ALPHABET.length)];
   }
   return code;
 }
@@ -73,13 +72,43 @@ function mapMember(row: typeof members.$inferSelect): Member {
   };
 }
 
-function isPgUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    error.code === "23505"
-  );
+// Drizzle ORM wraps postgres.js errors in DrizzleQueryError with the driver error in `cause`.
+function getPgUniqueViolationConstraint(error: unknown): string | null {
+  let current: unknown = error;
+  for (
+    let depth = 0;
+    depth < 4 && current !== null && current !== undefined;
+    depth += 1
+  ) {
+    if (typeof current !== "object") {
+      return null;
+    }
+
+    if ("code" in current && current.code === "23505") {
+      if (
+        "constraint_name" in current &&
+        typeof current.constraint_name === "string"
+      ) {
+        return current.constraint_name;
+      }
+      if ("constraint" in current && typeof current.constraint === "string") {
+        return current.constraint;
+      }
+      return "";
+    }
+
+    current = "cause" in current ? current.cause : null;
+  }
+
+  return null;
+}
+
+function isUserIdUniqueConstraint(constraintName: string | null): boolean {
+  return Boolean(constraintName?.includes("user_id"));
+}
+
+function isInviteCodeUniqueConstraint(constraintName: string | null): boolean {
+  return Boolean(constraintName?.includes("invite_code"));
 }
 
 export function createDrizzleHouseholdRepository(
@@ -131,44 +160,55 @@ export function createDrizzleHouseholdRepository(
         throw new AlreadyInHouseholdError();
       }
 
-      try {
-        return await db.transaction(async (tx) => {
-          const [createdHousehold] = await tx
-            .insert(households)
-            .values({
-              name,
-              inviteCode: generateInviteCode(),
-            })
-            .returning();
+      for (let attempt = 0; attempt < MAX_INVITE_CODE_ATTEMPTS; attempt += 1) {
+        try {
+          return await db.transaction(async (tx) => {
+            const [createdHousehold] = await tx
+              .insert(households)
+              .values({
+                name,
+                inviteCode: generateInviteCode(),
+              })
+              .returning();
 
-          if (!createdHousehold) {
-            throw new Error("Failed to create household");
+            if (!createdHousehold) {
+              throw new Error("Failed to create household");
+            }
+
+            const [createdMember] = await tx
+              .insert(members)
+              .values({
+                householdId: createdHousehold.id,
+                userId,
+                displayName,
+              })
+              .returning();
+
+            if (!createdMember) {
+              throw new Error("Failed to create household member");
+            }
+
+            return {
+              household: mapHousehold(createdHousehold),
+              members: [mapMember(createdMember)],
+            };
+          });
+        } catch (error) {
+          const constraint = getPgUniqueViolationConstraint(error);
+          if (isUserIdUniqueConstraint(constraint)) {
+            throw new AlreadyInHouseholdError();
           }
-
-          const [createdMember] = await tx
-            .insert(members)
-            .values({
-              householdId: createdHousehold.id,
-              userId,
-              displayName,
-            })
-            .returning();
-
-          if (!createdMember) {
-            throw new Error("Failed to create household member");
+          if (
+            isInviteCodeUniqueConstraint(constraint) &&
+            attempt < MAX_INVITE_CODE_ATTEMPTS - 1
+          ) {
+            continue;
           }
-
-          return {
-            household: mapHousehold(createdHousehold),
-            members: [mapMember(createdMember)],
-          };
-        });
-      } catch (error) {
-        if (isPgUniqueViolation(error)) {
-          throw new AlreadyInHouseholdError();
+          throw error;
         }
-        throw error;
       }
+
+      throw new Error("Failed to generate unique invite code");
     },
 
     async joinByInviteCode({ userId, inviteCode, displayName }) {
@@ -202,7 +242,7 @@ export function createDrizzleHouseholdRepository(
           displayName,
         });
       } catch (error) {
-        if (isPgUniqueViolation(error)) {
+        if (isUserIdUniqueConstraint(getPgUniqueViolationConstraint(error))) {
           throw new AlreadyInHouseholdError();
         }
         throw error;

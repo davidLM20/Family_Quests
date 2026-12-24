@@ -28,17 +28,48 @@ async function readErrorMessage(response: Response): Promise<string> {
   return `Request failed with status ${response.status}`;
 }
 
+async function postHousehold(
+  baseUrl: string,
+  path: string,
+  token: string,
+  payload: unknown,
+  fetchImpl: typeof fetch,
+): Promise<HouseholdDetailResponse> {
+  const response = await fetchImpl(buildUrl(baseUrl, path), {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response));
+  }
+
+  const data: unknown = await response.json();
+  return householdDetailResponseSchema.parse(data);
+}
+
 export async function getMyHousehold(
   baseUrl: string,
   token: string,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<HouseholdDetailResponse | null> {
-  const response = await fetchImpl(buildUrl(baseUrl, "/households/me"), {
+  const init: RequestInit = {
     headers: {
       Accept: "application/json",
       Authorization: `Bearer ${token}`,
     },
-  });
+  };
+  if (signal) {
+    init.signal = signal;
+  }
+
+  const response = await fetchImpl(buildUrl(baseUrl, "/households/me"), init);
 
   if (response.status === 404) {
     return null;
@@ -59,22 +90,7 @@ export async function createHousehold(
   fetchImpl: typeof fetch = fetch,
 ): Promise<HouseholdDetailResponse> {
   const payload = createHouseholdInputSchema.parse(input);
-  const response = await fetchImpl(buildUrl(baseUrl, "/households"), {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
-
-  if (!response.ok) {
-    throw new Error(await readErrorMessage(response));
-  }
-
-  const data: unknown = await response.json();
-  return householdDetailResponseSchema.parse(data);
+  return postHousehold(baseUrl, "/households", token, payload, fetchImpl);
 }
 
 export async function joinHousehold(
@@ -84,20 +100,5 @@ export async function joinHousehold(
   fetchImpl: typeof fetch = fetch,
 ): Promise<HouseholdDetailResponse> {
   const payload = joinHouseholdInputSchema.parse(input);
-  const response = await fetchImpl(buildUrl(baseUrl, "/households/join"), {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
-
-  if (!response.ok) {
-    throw new Error(await readErrorMessage(response));
-  }
-
-  const data: unknown = await response.json();
-  return householdDetailResponseSchema.parse(data);
+  return postHousehold(baseUrl, "/households/join", token, payload, fetchImpl);
 }
