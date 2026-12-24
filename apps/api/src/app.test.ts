@@ -2,6 +2,8 @@ import { healthResponseSchema } from "@family-quests/shared";
 import { describe, expect, it } from "vitest";
 import { app } from "./app.js";
 
+const expectedOrigin = process.env.ALLOWED_ORIGIN ?? "http://localhost:5173";
+
 describe("GET /health", () => {
   it("retorna HTTP 200 con payload válido según healthResponseSchema", async () => {
     const response = await app.request("/health");
@@ -16,5 +18,25 @@ describe("GET /health", () => {
     if (parsed.success) {
       expect(parsed.data.status).toBe("ok");
     }
+  });
+
+  it("responde Access-Control-Allow-Origin igual a ALLOWED_ORIGIN para el origen permitido", async () => {
+    const response = await app.request("/health", {
+      headers: { Origin: expectedOrigin },
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("access-control-allow-origin")).toBe(
+      expectedOrigin,
+    );
+  });
+
+  it("no habilita Access-Control-Allow-Origin para un origen distinto", async () => {
+    const response = await app.request("/health", {
+      headers: { Origin: "https://untrusted.example" },
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("access-control-allow-origin")).toBeNull();
   });
 });

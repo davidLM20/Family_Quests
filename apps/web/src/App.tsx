@@ -72,7 +72,7 @@ export function App() {
         <button
           type="button"
           onClick={() => void checkHealth()}
-          className="mt-6 min-h-[44px] w-full cursor-pointer rounded-xl border-2 border-[#46A302] border-b-4 bg-[#58CC02] px-4 py-2.5 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+          className="mt-6 min-h-[44px] w-full cursor-pointer rounded-xl border-2 border-[#46A302] border-b-4 bg-[#58CC02] px-4 py-3 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
         >
           Verificar conexión
         </button>

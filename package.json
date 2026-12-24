@@ -3,11 +3,11 @@
   "private": true,
   "packageManager": "pnpm@12.21.0",
   "scripts": {
-    "dev": "pnpm --parallel --filter @family-quests/api --filter @family-quests/web dev",
+    "dev": "pnpm --filter @family-quests/shared build && pnpm --parallel --filter @family-quests/api --filter @family-quests/web dev",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test",
+    "typecheck": "pnpm --filter @family-quests/shared build && pnpm -r typecheck",
+    "test": "pnpm --filter @family-quests/shared build && pnpm -r test",
     "build": "pnpm -r build"
   },
   "devDependencies": {

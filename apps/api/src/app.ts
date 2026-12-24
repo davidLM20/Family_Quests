@@ -11,7 +11,7 @@ app.use("*", secureHeaders());
 app.use(
   "*",
   cors({
-    origin: allowedOrigin,
+    origin: [allowedOrigin],
     allowMethods: ["GET", "OPTIONS"],
   }),
 );
