@@ -1,82 +1,182 @@
-import type { HealthResponse } from "@family-quests/shared";
+import type { HouseholdDetailResponse } from "@family-quests/shared";
+import type { Session } from "@supabase/supabase-js";
 import { useCallback, useEffect, useState } from "react";
-import { fetchHealth } from "./health.js";
-
-type ConnectionState =
-  | { status: "loading" }
-  | { status: "connected"; data: HealthResponse }
-  | { status: "error"; message: string };
+import { getMyHousehold } from "./api/household.js";
+import { AuthForm } from "./components/AuthForm.js";
+import { HouseholdOnboarding } from "./components/HouseholdOnboarding.js";
+import { HouseholdView } from "./components/HouseholdView.js";
+import { supabase } from "./lib/supabase.js";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3001";
 
-export function App() {
-  const [state, setState] = useState<ConnectionState>({ status: "loading" });
+type HouseholdState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "empty" }
+  | { status: "ready"; data: HouseholdDetailResponse }
+  | { status: "error"; message: string };
 
-  const checkHealth = useCallback(async () => {
-    setState({ status: "loading" });
+export function App() {
+  const [authReady, setAuthReady] = useState(supabase === null);
+  const [session, setSession] = useState<Session | null>(null);
+  const [householdState, setHouseholdState] = useState<HouseholdState>({
+    status: "idle",
+  });
+
+  useEffect(() => {
+    if (!supabase) {
+      return;
+    }
+
+    let active = true;
+
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!active) {
+        return;
+      }
+      setSession(data.session);
+      setAuthReady(true);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      setAuthReady(true);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const loadHousehold = useCallback(async (accessToken: string) => {
+    setHouseholdState({ status: "loading" });
     try {
-      const data = await fetchHealth(API_URL);
-      setState({ status: "connected", data });
-    } catch {
-      setState({
+      const detail = await getMyHousehold(API_URL, accessToken);
+      if (!detail) {
+        setHouseholdState({ status: "empty" });
+        return;
+      }
+      setHouseholdState({ status: "ready", data: detail });
+    } catch (error) {
+      setHouseholdState({
         status: "error",
-        message: "No se pudo conectar con la API.",
+        message:
+          error instanceof Error
+            ? error.message
+            : "No se pudo cargar tu hogar.",
       });
     }
   }, []);
 
   useEffect(() => {
-    void checkHealth();
-  }, [checkHealth]);
+    if (!session) {
+      setHouseholdState({ status: "idle" });
+      return;
+    }
+    void loadHousehold(session.access_token);
+  }, [session, loadHousehold]);
+
+  const handleSignOut = () => {
+    if (!supabase) {
+      return;
+    }
+    void supabase.auth.signOut();
+  };
 
   return (
     <main className="min-h-screen bg-[#F7F8FA] px-4 py-12 text-[#1F2937]">
-      <section className="mx-auto max-w-md rounded-2xl border-2 border-[#E5E7EB] border-b-4 bg-white p-6">
-        <header className="space-y-1">
+      {!supabase && (
+        <section className="mx-auto max-w-md rounded-2xl border-2 border-[#E5E7EB] border-b-4 bg-white p-6 space-y-3">
           <h1 className="text-2xl font-extrabold tracking-tight text-[#1F2937]">
             Family Quests
           </h1>
           <p className="text-sm text-[#4B5563]">
-            Estado de conexión con el servicio
+            Configura{" "}
+            <code className="font-mono text-xs">VITE_SUPABASE_URL</code> y{" "}
+            <code className="font-mono text-xs">VITE_SUPABASE_ANON_KEY</code> en{" "}
+            <code className="font-mono text-xs">apps/web/.env</code> para
+            habilitar el inicio de sesión.
           </p>
-        </header>
+        </section>
+      )}
 
-        <div className="mt-5 space-y-3" aria-live="polite">
-          {state.status === "loading" && (
-            <p className="inline-block rounded-full bg-slate-100 px-3 py-1 text-sm font-semibold text-slate-700">
-              Cargando...
-            </p>
-          )}
-
-          {state.status === "connected" && (
-            <div className="space-y-2">
-              <p className="inline-block rounded-full bg-emerald-100 px-3 py-1 text-sm font-semibold text-[#2E7D00]">
-                Conectado
-              </p>
-              <p className="text-sm text-[#4B5563] tabular-nums">
-                Última respuesta: {state.data.timestamp}
-              </p>
-            </div>
-          )}
-
-          {state.status === "error" && (
-            <div className="space-y-2">
-              <p className="inline-block rounded-full bg-red-100 px-3 py-1 text-sm font-semibold text-red-800">
-                Error de conexión
-              </p>
-              <p className="text-sm text-[#4B5563]">{state.message}</p>
-            </div>
-          )}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => void checkHealth()}
-          className="mt-6 min-h-[44px] w-full cursor-pointer rounded-xl border-2 border-[#46A302] border-b-4 bg-[#58CC02] px-4 py-3 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+      {supabase && !authReady && (
+        <section
+          aria-live="polite"
+          className="mx-auto max-w-md rounded-2xl border-2 border-[#E5E7EB] border-b-4 bg-white p-6"
         >
-          Verificar conexión
-        </button>
-      </section>
+          <p className="text-sm font-semibold text-[#4B5563]">
+            Verificando sesión...
+          </p>
+        </section>
+      )}
+
+      {supabase && authReady && !session && <AuthForm client={supabase} />}
+
+      {supabase && authReady && session && (
+        <>
+          {(householdState.status === "idle" ||
+            householdState.status === "loading") && (
+            <section
+              aria-live="polite"
+              className="mx-auto max-w-md rounded-2xl border-2 border-[#E5E7EB] border-b-4 bg-white p-6"
+            >
+              <p className="text-sm font-semibold text-[#4B5563]">
+                Cargando tu hogar...
+              </p>
+            </section>
+          )}
+
+          {householdState.status === "empty" && (
+            <HouseholdOnboarding
+              apiUrl={API_URL}
+              accessToken={session.access_token}
+              onHouseholdReady={(detail) =>
+                setHouseholdState({ status: "ready", data: detail })
+              }
+              onSignOut={handleSignOut}
+            />
+          )}
+
+          {householdState.status === "ready" && (
+            <HouseholdView
+              detail={householdState.data}
+              currentUserId={session.user.id}
+              onSignOut={handleSignOut}
+            />
+          )}
+
+          {householdState.status === "error" && (
+            <section
+              aria-live="polite"
+              className="mx-auto max-w-md space-y-4 rounded-2xl border-2 border-[#E5E7EB] border-b-4 bg-white p-6"
+            >
+              <p className="rounded-xl bg-red-100 px-4 py-3 text-sm font-semibold text-red-800">
+                {householdState.message}
+              </p>
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => void loadHousehold(session.access_token)}
+                  className="min-h-[44px] flex-1 cursor-pointer rounded-xl border-2 border-[#46A302] border-b-4 bg-[#58CC02] px-4 py-3 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+                >
+                  Reintentar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#E5E7EB] border-b-4 bg-white px-4 py-3 text-sm font-bold text-[#4B5563] transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+                >
+                  Salir
+                </button>
+              </div>
+            </section>
+          )}
+        </>
+      )}
     </main>
   );
 }

@@ -39,4 +39,29 @@ describe("GET /health", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("access-control-allow-origin")).toBeNull();
   });
+
+  it("permite preflight CORS con POST y cabeceras Authorization y Content-Type", async () => {
+    const response = await app.request("/households", {
+      method: "OPTIONS",
+      headers: {
+        Origin: expectedOrigin,
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "Authorization, Content-Type",
+      },
+    });
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get("access-control-allow-origin")).toBe(
+      expectedOrigin,
+    );
+    expect(response.headers.get("access-control-allow-methods")).toContain(
+      "POST",
+    );
+    expect(response.headers.get("access-control-allow-headers")).toContain(
+      "Authorization",
+    );
+    expect(response.headers.get("access-control-allow-headers")).toContain(
+      "Content-Type",
+    );
+  });
 });
