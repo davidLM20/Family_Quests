@@ -134,7 +134,7 @@ export function App() {
   };
 
   return (
-    <main className="min-h-screen bg-[#F7F8FA] px-4 py-12 text-[#1F2937]">
+    <main className="min-h-screen overflow-x-clip bg-[#F7F8FA] px-4 py-8 text-[#1F2937] sm:py-10">
       {!supabase && (
         <section className="mx-auto max-w-md space-y-3 rounded-2xl border-2 border-[#E5E7EB] border-b-4 bg-white p-6">
           <h1 className="text-2xl font-extrabold tracking-tight text-[#1F2937]">

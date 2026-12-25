@@ -1,12 +1,14 @@
 import { randomInt, randomUUID } from "node:crypto";
-import type {
-  Household,
-  HouseholdDetailResponse,
-  Member,
+import {
+  type CompanionSummary,
+  companionSummarySchema,
+  type Household,
+  type HouseholdDetailResponse,
+  type Member,
 } from "@family-quests/shared";
 import { eq } from "drizzle-orm";
 import type { Database } from "../db/index.js";
-import { households, members } from "../db/schema.js";
+import { companions, households, members } from "../db/schema.js";
 
 export class AlreadyInHouseholdError extends Error {
   constructor() {
@@ -36,6 +38,11 @@ export interface HouseholdRepository {
   }): Promise<HouseholdDetailResponse>;
 }
 
+export interface InMemoryHouseholdRepository extends HouseholdRepository {
+  seedCompanion(companion: CompanionSummary): void;
+  assignCompanion(userId: string, companionId: string | null): void;
+}
+
 const INVITE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 const INVITE_CODE_LENGTH = 8;
 const MAX_INVITE_CODE_ATTEMPTS = 5;
@@ -57,7 +64,26 @@ function mapHousehold(row: typeof households.$inferSelect): Household {
   };
 }
 
-function mapMember(row: typeof members.$inferSelect): Member {
+function mapCompanion(
+  row: typeof companions.$inferSelect | null,
+): CompanionSummary | null {
+  if (!row) {
+    return null;
+  }
+  const parsed = companionSummarySchema.safeParse({
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    affinityCategory: row.affinityCategory,
+    bonusRate: row.bonusRate,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+function mapMember(
+  row: typeof members.$inferSelect,
+  companion: CompanionSummary | null = null,
+): Member {
   return {
     id: row.id,
     householdId: row.householdId,
@@ -69,6 +95,7 @@ function mapMember(row: typeof members.$inferSelect): Member {
       : null,
     xp: row.xp,
     coins: row.coins,
+    companion,
   };
 }
 
@@ -138,13 +165,19 @@ export function createDrizzleHouseholdRepository(
       }
 
       const householdMembers = await db
-        .select()
+        .select({
+          member: members,
+          companion: companions,
+        })
         .from(members)
+        .leftJoin(companions, eq(members.companionId, companions.id))
         .where(eq(members.householdId, household.id));
 
       return {
         household: mapHousehold(household),
-        members: householdMembers.map(mapMember),
+        members: householdMembers.map((row) =>
+          mapMember(row.member, mapCompanion(row.companion)),
+        ),
       };
     },
 
@@ -249,21 +282,35 @@ export function createDrizzleHouseholdRepository(
       }
 
       const householdMembers = await db
-        .select()
+        .select({
+          member: members,
+          companion: companions,
+        })
         .from(members)
+        .leftJoin(companions, eq(members.companionId, companions.id))
         .where(eq(members.householdId, household.id));
 
       return {
         household: mapHousehold(household),
-        members: householdMembers.map(mapMember),
+        members: householdMembers.map((row) =>
+          mapMember(row.member, mapCompanion(row.companion)),
+        ),
       };
     },
   };
 }
 
-export function createInMemoryHouseholdRepository(): HouseholdRepository {
+export function createInMemoryHouseholdRepository(): InMemoryHouseholdRepository {
   const householdStore = new Map<string, Household>();
+  const companionStore = new Map<string, CompanionSummary>();
   const memberList: Member[] = [];
+
+  const hydrateMember = (member: Member): Member => ({
+    ...member,
+    companion: member.companionId
+      ? (companionStore.get(member.companionId) ?? null)
+      : null,
+  });
 
   const getDetailByHouseholdId = (
     householdId: string,
@@ -275,11 +322,26 @@ export function createInMemoryHouseholdRepository(): HouseholdRepository {
 
     return {
       household,
-      members: memberList.filter((m) => m.householdId === householdId),
+      members: memberList
+        .filter((m) => m.householdId === householdId)
+        .map(hydrateMember),
     };
   };
 
   return {
+    seedCompanion(companion) {
+      companionStore.set(companion.id, { ...companion });
+    },
+
+    assignCompanion(userId, companionId) {
+      const member = memberList.find((m) => m.userId === userId);
+      if (!member) {
+        return;
+      }
+      member.companionId = companionId;
+      member.companionChangedAt = companionId ? new Date().toISOString() : null;
+    },
+
     async getByUserId(userId) {
       const member = memberList.find((m) => m.userId === userId);
       if (!member) {
@@ -318,6 +380,7 @@ export function createInMemoryHouseholdRepository(): HouseholdRepository {
         companionChangedAt: null,
         xp: 0,
         coins: 0,
+        companion: null,
       };
 
       householdStore.set(household.id, household);
@@ -325,7 +388,7 @@ export function createInMemoryHouseholdRepository(): HouseholdRepository {
 
       return {
         household,
-        members: [member],
+        members: [hydrateMember(member)],
       };
     },
 
@@ -352,13 +415,16 @@ export function createInMemoryHouseholdRepository(): HouseholdRepository {
         companionChangedAt: null,
         xp: 0,
         coins: 0,
+        companion: null,
       };
 
       memberList.push(member);
 
       return {
         household,
-        members: memberList.filter((m) => m.householdId === household.id),
+        members: memberList
+          .filter((m) => m.householdId === household.id)
+          .map(hydrateMember),
       };
     },
   };

@@ -1,10 +1,19 @@
 import { z } from "zod";
+import { companionAffinitySchema } from "./gamification.js";
 
 export const householdSchema = z.object({
   id: z.string().uuid(),
   name: z.string().min(1).max(80),
   inviteCode: z.string().min(6).max(16),
   createdAt: z.string().datetime(),
+});
+
+export const companionSummarySchema = z.object({
+  id: z.string().uuid(),
+  slug: z.string().min(1).max(60),
+  name: z.string().min(1).max(80),
+  affinityCategory: companionAffinitySchema,
+  bonusRate: z.number().finite().nonnegative(),
 });
 
 export const memberSchema = z.object({
@@ -16,6 +25,7 @@ export const memberSchema = z.object({
   companionChangedAt: z.string().datetime().nullable(),
   xp: z.number().int().nonnegative(),
   coins: z.number().int().nonnegative(),
+  companion: companionSummarySchema.nullable().optional(),
 });
 
 export const createHouseholdInputSchema = z.object({
@@ -34,6 +44,7 @@ export const householdDetailResponseSchema = z.object({
 });
 
 export type Household = z.infer<typeof householdSchema>;
+export type CompanionSummary = z.infer<typeof companionSummarySchema>;
 export type Member = z.infer<typeof memberSchema>;
 export type CreateHouseholdInput = z.infer<typeof createHouseholdInputSchema>;
 export type JoinHouseholdInput = z.infer<typeof joinHouseholdInputSchema>;

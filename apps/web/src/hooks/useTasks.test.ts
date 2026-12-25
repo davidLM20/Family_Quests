@@ -252,4 +252,41 @@ describe("useTasks optimistic QueryClient helpers", () => {
 
     expect(result.nextBalance).toEqual({ xp: 120, coins: 100 });
   });
+
+  it("usa bonusRate y affinityCategory del compañero equipado para estimar puntos exactos y revierte ante error", () => {
+    const queryClient = createQueryClient();
+    const initialBalance: MemberBalance = { xp: 40, coins: 20 };
+    queryClient.setQueryData(
+      memberBalanceQueryKey(HOUSEHOLD_ID, MEMBER_ID),
+      initialBalance,
+    );
+
+    const kitchenTask = INITIAL_TASKS[0];
+    expect(kitchenTask).toBeDefined();
+    if (!kitchenTask) {
+      return;
+    }
+
+    const optimistic = applyOptimisticCompleteTask(queryClient, {
+      householdId: HOUSEHOLD_ID,
+      memberId: MEMBER_ID,
+      task: kitchenTask,
+      companionAffinity: "Cocina",
+      bonusRate: 0.4,
+    });
+
+    // 15 * 1.4 = 21
+    expect(optimistic.estimatedPoints.bonusApplied).toBe(true);
+    expect(optimistic.estimatedPoints.pointsEarned).toBe(21);
+    expect(optimistic.nextBalance).toEqual({ xp: 61, coins: 41 });
+
+    const rolledBack = rollbackMemberBalanceByDelta(
+      queryClient,
+      HOUSEHOLD_ID,
+      MEMBER_ID,
+      { xp: optimistic.xpDelta, coins: optimistic.coinsDelta },
+      initialBalance,
+    );
+    expect(rolledBack).toEqual(initialBalance);
+  });
 });

@@ -129,6 +129,61 @@ describe("Households API (/households/*)", () => {
 
     const meBody = householdDetailResponseSchema.parse(await meResponse.json());
     expect(meBody.members.map((m) => m.displayName)).toEqual(["Ana", "Carlos"]);
+    expect(meBody.members.every((m) => m.companion === null)).toBe(true);
+  });
+
+  it("incluye member.companion poblado en GET /households/me cuando hay compañero asignado y null si no tiene", async () => {
+    const authVerifier: AuthVerifier = async (token) => {
+      const userId = TOKEN_MAP[token];
+      return userId ? { userId } : null;
+    };
+    const householdRepo = createInMemoryHouseholdRepository();
+    const companion = {
+      id: "55555555-5555-4555-8555-555555555551",
+      slug: "chef-fox",
+      name: "Zorro Chef",
+      affinityCategory: "Cocina" as const,
+      bonusRate: 0.2,
+    };
+    householdRepo.seedCompanion(companion);
+
+    const testApp = createApp({ authVerifier, householdRepo });
+
+    const createRes = await testApp.request("/households", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-user-a",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ name: "Casa López", displayName: "Ana" }),
+    });
+    const created = householdDetailResponseSchema.parse(await createRes.json());
+    expect(created.members[0]?.companion).toBeNull();
+
+    await testApp.request("/households/join", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-user-b",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        inviteCode: created.household.inviteCode,
+        displayName: "Carlos",
+      }),
+    });
+
+    householdRepo.assignCompanion(USER_A_ID, companion.id);
+
+    const meRes = await testApp.request("/households/me", {
+      headers: { Authorization: "Bearer token-user-a" },
+    });
+    expect(meRes.status).toBe(200);
+    const meBody = householdDetailResponseSchema.parse(await meRes.json());
+
+    const ana = meBody.members.find((m) => m.userId === USER_A_ID);
+    const carlos = meBody.members.find((m) => m.userId === USER_B_ID);
+    expect(ana?.companion).toEqual(companion);
+    expect(carlos?.companion).toBeNull();
   });
 
   it("devuelve 404 para código de invitación inexistente, 409 si el usuario ya tiene hogar y 400 para payload inválido", async () => {

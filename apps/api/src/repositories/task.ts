@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
+  type CompanionSummary,
   type CompleteTaskResponse,
   calculateTaskPoints,
-  companionAffinitySchema,
+  companionSummarySchema,
   type ListTasksQuery,
   type Member,
   pointsToXp,
@@ -100,7 +101,26 @@ function mapTaskLog(row: typeof taskLogs.$inferSelect): TaskLog {
   };
 }
 
-function mapMember(row: typeof members.$inferSelect): Member {
+function mapCompanionSummary(
+  row: CompanionRecord | null | undefined,
+): CompanionSummary | null {
+  if (!row) {
+    return null;
+  }
+  const parsed = companionSummarySchema.safeParse({
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    affinityCategory: row.affinityCategory,
+    bonusRate: row.bonusRate,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+function mapMember(
+  row: typeof members.$inferSelect,
+  companion: CompanionSummary | null = null,
+): Member {
   return {
     id: row.id,
     householdId: row.householdId,
@@ -112,15 +132,8 @@ function mapMember(row: typeof members.$inferSelect): Member {
       : null,
     xp: row.xp,
     coins: row.coins,
+    companion,
   };
-}
-
-function resolveCompanionAffinity(affinityCategory: string | undefined) {
-  if (!affinityCategory) {
-    return null;
-  }
-  const parsed = companionAffinitySchema.safeParse(affinityCategory);
-  return parsed.success ? parsed.data : null;
 }
 
 export function createDrizzleTaskRepository(
@@ -288,8 +301,7 @@ export function createDrizzleTaskRepository(
           );
         }
 
-        let companionAffinity = null;
-        let bonusRate: number | undefined;
+        let companionSummary: CompanionSummary | null = null;
         if (member.companionId) {
           const [companion] = await tx
             .select()
@@ -298,18 +310,15 @@ export function createDrizzleTaskRepository(
             .limit(1);
 
           if (companion) {
-            companionAffinity = resolveCompanionAffinity(
-              companion.affinityCategory,
-            );
-            bonusRate = companion.bonusRate;
+            companionSummary = mapCompanionSummary(companion);
           }
         }
 
         const points = calculateTaskPoints({
           basePoints: task.basePoints,
           taskCategory: task.category,
-          companionAffinity,
-          bonusRate,
+          companionAffinity: companionSummary?.affinityCategory ?? null,
+          bonusRate: companionSummary?.bonusRate,
         });
         const xpEarned = pointsToXp(points.pointsEarned);
 
@@ -344,7 +353,7 @@ export function createDrizzleTaskRepository(
           task,
           taskLog: mapTaskLog(createdLog),
           points,
-          member: mapMember(updatedMember),
+          member: mapMember(updatedMember, companionSummary),
         };
       });
     },
@@ -461,16 +470,15 @@ export function createInMemoryTaskRepository(): InMemoryTaskRepository {
         );
       }
 
-      const companion = member.companionId
+      const companionRecord = member.companionId
         ? companionStore.get(member.companionId)
         : undefined;
+      const companionSummary = mapCompanionSummary(companionRecord);
       const points = calculateTaskPoints({
         basePoints: task.basePoints,
         taskCategory: task.category,
-        companionAffinity: resolveCompanionAffinity(
-          companion?.affinityCategory,
-        ),
-        bonusRate: companion?.bonusRate,
+        companionAffinity: companionSummary?.affinityCategory ?? null,
+        bonusRate: companionSummary?.bonusRate,
       });
       const xpEarned = pointsToXp(points.pointsEarned);
 
@@ -488,6 +496,7 @@ export function createInMemoryTaskRepository(): InMemoryTaskRepository {
         ...member,
         xp: member.xp + xpEarned,
         coins: member.coins + points.coinsEarned,
+        companion: companionSummary,
       };
       memberByUserId.set(userId, updatedMember);
 

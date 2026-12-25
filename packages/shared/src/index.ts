@@ -13,7 +13,9 @@ export {
 } from "./gamification.js";
 export { type HealthResponse, healthResponseSchema } from "./health.js";
 export {
+  type CompanionSummary,
   type CreateHouseholdInput,
+  companionSummarySchema,
   createHouseholdInputSchema,
   type Household,
   type HouseholdDetailResponse,

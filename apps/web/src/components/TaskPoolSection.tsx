@@ -4,8 +4,18 @@ import {
   type Task,
   type TaskCategory,
 } from "@family-quests/shared";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { type MemberBalance, useTasks } from "../hooks/useTasks.js";
+import {
+  buildCompletionFeedback,
+  type CompletionFeedbackModel,
+  countTasksByCategory,
+  filterTasksByCategory,
+  getTaskExpectedPoints,
+  type TaskCategoryFilter,
+} from "../lib/task-view.js";
+import { CategoryFilterBar } from "./CategoryFilterBar.js";
+import { CompletionFeedbackToast } from "./CompletionFeedbackToast.js";
 
 const CATEGORY_BADGE_CLASSES: Record<TaskCategory, string> = {
   Cocina: "bg-orange-100 text-orange-800",
@@ -14,11 +24,7 @@ const CATEGORY_BADGE_CLASSES: Record<TaskCategory, string> = {
   Otros: "bg-slate-100 text-slate-700",
 };
 
-interface CompletionFeedback {
-  taskId: string;
-  pointsEarned: number;
-  bonusApplied: boolean;
-}
+const FEEDBACK_DURATION_MS = 2500;
 
 function parseStrictBasePoints(raw: string): number | null {
   const trimmed = raw.trim();
@@ -32,12 +38,13 @@ function parseStrictBasePoints(raw: string): number | null {
   return value;
 }
 
-interface TaskPoolSectionProps {
+export interface TaskPoolSectionProps {
   apiUrl: string;
   accessToken: string;
   householdId: string;
   currentMember: Member | null;
   onBalanceChange: (memberId: string, balance: MemberBalance) => void;
+  fetchImpl?: typeof fetch;
 }
 
 export function TaskPoolSection({
@@ -46,7 +53,10 @@ export function TaskPoolSection({
   householdId,
   currentMember,
   onBalanceChange,
+  fetchImpl,
 }: TaskPoolSectionProps) {
+  const equippedCompanion = currentMember?.companion ?? null;
+
   const {
     tasksQuery,
     pendingTaskIds,
@@ -59,8 +69,14 @@ export function TaskPoolSection({
     accessToken,
     householdId,
     currentMember,
+    equippedCompanion,
+    fetchImpl,
     onBalanceChange,
   });
+
+  const [selectedCategory, setSelectedCategory] =
+    useState<TaskCategoryFilter>("Todas");
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
 
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState<TaskCategory>("Cocina");
@@ -72,7 +88,9 @@ export function TaskPoolSection({
   const [editCategory, setEditCategory] = useState<TaskCategory>("Cocina");
   const [editBasePoints, setEditBasePoints] = useState("10");
 
-  const [feedback, setFeedback] = useState<CompletionFeedback | null>(null);
+  const [feedback, setFeedback] = useState<CompletionFeedbackModel | null>(
+    null,
+  );
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedbackTokenRef = useRef(0);
 
@@ -92,7 +110,7 @@ export function TaskPoolSection({
     setFeedback(null);
   };
 
-  const showFeedback = (next: CompletionFeedback) => {
+  const showFeedback = (next: CompletionFeedbackModel) => {
     setFeedback(next);
     if (feedbackTimerRef.current !== null) {
       clearTimeout(feedbackTimerRef.current);
@@ -100,7 +118,7 @@ export function TaskPoolSection({
     feedbackTimerRef.current = setTimeout(() => {
       setFeedback(null);
       feedbackTimerRef.current = null;
-    }, 2500);
+    }, FEEDBACK_DURATION_MS);
   };
 
   const handleCreate = (event: FormEvent<HTMLFormElement>) => {
@@ -128,6 +146,7 @@ export function TaskPoolSection({
         onSuccess: () => {
           setTitle("");
           setBasePoints("10");
+          setIsCreateOpen(false);
         },
         onError: (error) => {
           setFormError(
@@ -188,27 +207,36 @@ export function TaskPoolSection({
   };
 
   const handleComplete = (task: Task) => {
-    if (pendingTaskIds.has(task.id)) {
+    if (pendingTaskIds.has(task.id) || task.type !== "simple") {
       return;
     }
     setFormError(null);
     feedbackTokenRef.current += 1;
     const attemptToken = feedbackTokenRef.current;
 
-    showFeedback({
-      taskId: task.id,
-      pointsEarned: task.basePoints,
-      bonusApplied: false,
-    });
+    const expectedPoints = getTaskExpectedPoints(task, equippedCompanion);
+    showFeedback(
+      buildCompletionFeedback({
+        task,
+        points: expectedPoints,
+        companion: equippedCompanion,
+      }),
+    );
 
     completeTaskMutation.mutate(task, {
       onSuccess: (response) => {
         if (feedbackTokenRef.current === attemptToken) {
-          showFeedback({
-            taskId: task.id,
-            pointsEarned: response.points.pointsEarned,
-            bonusApplied: response.points.bonusApplied,
-          });
+          const companionForFeedback =
+            response.member.companion !== undefined
+              ? response.member.companion
+              : equippedCompanion;
+          showFeedback(
+            buildCompletionFeedback({
+              task,
+              points: response.points,
+              companion: companionForFeedback,
+            }),
+          );
         }
       },
       onError: (error) => {
@@ -244,88 +272,130 @@ export function TaskPoolSection({
   };
 
   const tasks = tasksQuery.data ?? [];
+  const categoryCounts = useMemo(() => countTasksByCategory(tasks), [tasks]);
+  const filteredTasks = useMemo(
+    () => filterTasksByCategory(tasks, selectedCategory),
+    [tasks, selectedCategory],
+  );
 
   return (
-    <div className="rounded-2xl border-2 border-[#E5E7EB] border-b-4 bg-white p-6">
-      <div aria-live="polite" className="sr-only">
-        {feedback
-          ? `+${feedback.pointsEarned} pts${feedback.bonusApplied ? " con bono +20%" : ""}`
-          : ""}
-      </div>
-
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-extrabold text-[#1F2937]">
-            Tareas del hogar
-          </h2>
+    <section
+      aria-labelledby="today-tasks-heading"
+      className="space-y-4 rounded-2xl border-2 border-[#E5E7EB] border-b-4 bg-white p-4 sm:p-6"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h2
+              id="today-tasks-heading"
+              className="text-xl font-extrabold tracking-tight text-[#1F2937]"
+            >
+              Tareas de hoy
+            </h2>
+            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700 tabular-nums">
+              {tasks.length}
+            </span>
+          </div>
           <p className="text-sm text-[#4B5563]">
-            Toca una tarea para completarla en 1-tap y sumar puntos.
+            Toca cualquier tarea para completarla en 1-tap.
           </p>
-        </div>
-        <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700 tabular-nums">
-          {tasks.length}
-        </span>
-      </div>
-
-      <form onSubmit={handleCreate} className="mt-4 space-y-3">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-          <input
-            type="text"
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            placeholder="Ej. Lavar los platos"
-            maxLength={120}
-            aria-label="Título de la tarea"
-            className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm text-[#1F2937] focus:border-[#2E7D00] focus:bg-white focus:outline-none sm:col-span-6"
-          />
-
-          <select
-            value={category}
-            onChange={(event) =>
-              setCategory(event.target.value as TaskCategory)
-            }
-            aria-label="Categoría de la tarea"
-            className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm font-semibold text-[#1F2937] focus:border-[#2E7D00] focus:bg-white focus:outline-none sm:col-span-3"
-          >
-            {TASK_CATEGORIES.map((cat) => (
-              <option key={cat} value={cat}>
-                {cat}
-              </option>
-            ))}
-          </select>
-
-          <input
-            type="number"
-            min={1}
-            max={1000}
-            step={1}
-            value={basePoints}
-            onChange={(event) => setBasePoints(event.target.value)}
-            aria-label="Puntos base"
-            className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm font-bold text-[#1F2937] tabular-nums focus:border-[#2E7D00] focus:bg-white focus:outline-none sm:col-span-3"
-          />
         </div>
 
         <button
-          type="submit"
-          disabled={createTaskMutation.isPending}
-          className="min-h-[44px] w-full cursor-pointer rounded-xl border-2 border-[#1E5400] border-b-4 bg-[#2E7D00] px-4 py-2 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+          type="button"
+          aria-expanded={isCreateOpen}
+          onClick={() => {
+            setIsCreateOpen((prev) => !prev);
+            setFormError(null);
+          }}
+          className="min-h-[44px] shrink-0 cursor-pointer rounded-xl border-2 border-[#1E5400] border-b-4 bg-[#2E7D00] px-4 py-2 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
         >
-          Agregar tarea
+          {isCreateOpen ? "Cerrar formulario" : "+ Nueva tarea"}
         </button>
-      </form>
+      </div>
+
+      {isCreateOpen && (
+        <form
+          onSubmit={handleCreate}
+          className="space-y-3 border-t-2 border-[#E5E7EB] pt-4"
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+            <input
+              type="text"
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              placeholder="Ej. Lavar los platos"
+              maxLength={120}
+              aria-label="Título de la tarea"
+              className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm text-[#1F2937] focus:border-[#2E7D00] focus:bg-white focus:outline-none sm:col-span-6"
+            />
+
+            <select
+              value={category}
+              onChange={(event) =>
+                setCategory(event.target.value as TaskCategory)
+              }
+              aria-label="Categoría de la tarea"
+              className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm font-semibold text-[#1F2937] focus:border-[#2E7D00] focus:bg-white focus:outline-none sm:col-span-3"
+            >
+              {TASK_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="number"
+              min={1}
+              max={1000}
+              step={1}
+              value={basePoints}
+              onChange={(event) => setBasePoints(event.target.value)}
+              aria-label="Puntos base"
+              className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm font-bold text-[#1F2937] tabular-nums focus:border-[#2E7D00] focus:bg-white focus:outline-none sm:col-span-3"
+            />
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="submit"
+              disabled={createTaskMutation.isPending}
+              className="min-h-[44px] flex-1 cursor-pointer rounded-xl border-2 border-[#1E5400] border-b-4 bg-[#2E7D00] px-4 py-2 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+            >
+              Agregar tarea
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsCreateOpen(false);
+                setFormError(null);
+              }}
+              className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#E5E7EB] border-b-4 bg-white px-4 py-2 text-sm font-bold text-[#4B5563] transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+            >
+              Cancelar
+            </button>
+          </div>
+        </form>
+      )}
+
+      <CategoryFilterBar
+        selected={selectedCategory}
+        counts={categoryCounts}
+        onSelect={setSelectedCategory}
+      />
 
       {formError && (
         <p
           role="alert"
-          className="mt-4 rounded-xl bg-red-100 px-4 py-3 text-sm font-semibold text-red-800"
+          className="rounded-xl bg-red-100 px-4 py-3 text-sm font-semibold text-red-800"
         >
           {formError}
         </p>
       )}
 
       {tasksQuery.isLoading && (
-        <p className="mt-4 text-sm font-semibold text-[#4B5563]">
+        <p className="text-sm font-semibold text-[#4B5563]">
           Cargando tareas...
         </p>
       )}
@@ -333,7 +403,7 @@ export function TaskPoolSection({
       {tasksQuery.isError && (
         <p
           role="alert"
-          className="mt-4 rounded-xl bg-red-100 px-4 py-3 text-sm font-semibold text-red-800"
+          className="rounded-xl bg-red-100 px-4 py-3 text-sm font-semibold text-red-800"
         >
           {tasksQuery.error instanceof Error
             ? tasksQuery.error.message
@@ -342,24 +412,48 @@ export function TaskPoolSection({
       )}
 
       {!tasksQuery.isLoading && !tasksQuery.isError && tasks.length === 0 && (
-        <p className="mt-4 rounded-xl bg-[#F7F8FA] p-4 text-sm text-[#4B5563]">
-          Aún no hay tareas activas. Crea la primera tarea de tu hogar arriba.
-        </p>
+        <div className="space-y-3 rounded-xl bg-[#F7F8FA] p-4">
+          <p className="text-sm text-[#4B5563]">
+            Aún no hay tareas activas. Crea la primera tarea de tu hogar.
+          </p>
+        </div>
       )}
 
-      {tasks.length > 0 && (
-        <ul className="mt-4 divide-y-2 divide-[#E5E7EB]">
-          {tasks.map((task) => {
+      {!tasksQuery.isLoading &&
+        !tasksQuery.isError &&
+        tasks.length > 0 &&
+        filteredTasks.length === 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#F7F8FA] p-4">
+            <p className="text-sm text-[#4B5563]">
+              No hay tareas activas en {selectedCategory}.
+            </p>
+            <button
+              type="button"
+              onClick={() => setSelectedCategory("Todas")}
+              className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#E5E7EB] border-b-4 bg-white px-4 py-2 text-xs font-bold text-[#1F2937] transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+            >
+              Ver todas
+            </button>
+          </div>
+        )}
+
+      {filteredTasks.length > 0 && (
+        <ul className="space-y-3">
+          {filteredTasks.map((task) => {
             const isEditing = editingTaskId === task.id;
             const isPendingCreate = pendingTaskIds.has(task.id);
-            const taskFeedback = feedback?.taskId === task.id ? feedback : null;
+            const expectedPoints = getTaskExpectedPoints(
+              task,
+              equippedCompanion,
+            );
+            const isRecentlyCompleted = feedback?.taskId === task.id;
 
             return (
-              <li key={task.id} className="py-3 first:pt-0 last:pb-0">
+              <li key={task.id}>
                 {isEditing ? (
                   <form
                     onSubmit={(event) => handleSaveEdit(event, task.id)}
-                    className="space-y-3"
+                    className="space-y-3 rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] p-4"
                   >
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
                       <input
@@ -368,7 +462,7 @@ export function TaskPoolSection({
                         onChange={(event) => setEditTitle(event.target.value)}
                         maxLength={120}
                         aria-label="Editar título"
-                        className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm text-[#1F2937] focus:border-[#2E7D00] focus:bg-white focus:outline-none sm:col-span-6"
+                        className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#1F2937] focus:border-[#2E7D00] focus:outline-none sm:col-span-6"
                       />
                       <select
                         value={editCategory}
@@ -376,7 +470,7 @@ export function TaskPoolSection({
                           setEditCategory(event.target.value as TaskCategory)
                         }
                         aria-label="Editar categoría"
-                        className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm font-semibold text-[#1F2937] focus:border-[#2E7D00] focus:bg-white focus:outline-none sm:col-span-3"
+                        className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-white px-3 py-2 text-sm font-semibold text-[#1F2937] focus:border-[#2E7D00] focus:outline-none sm:col-span-3"
                       >
                         {TASK_CATEGORIES.map((cat) => (
                           <option key={cat} value={cat}>
@@ -394,10 +488,10 @@ export function TaskPoolSection({
                           setEditBasePoints(event.target.value)
                         }
                         aria-label="Editar puntos base"
-                        className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm font-bold text-[#1F2937] tabular-nums focus:border-[#2E7D00] focus:bg-white focus:outline-none sm:col-span-3"
+                        className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-white px-3 py-2 text-sm font-bold text-[#1F2937] tabular-nums focus:border-[#2E7D00] focus:outline-none sm:col-span-3"
                       />
                     </div>
-                    <div className="flex gap-3">
+                    <div className="flex flex-wrap gap-3">
                       <button
                         type="submit"
                         className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#1E5400] border-b-4 bg-[#2E7D00] px-4 py-2 text-xs font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
@@ -414,44 +508,66 @@ export function TaskPoolSection({
                     </div>
                   </form>
                 ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="truncate text-sm font-bold text-[#1F2937]">
-                          {task.title}
-                        </p>
-                        <span
-                          className={`rounded-full px-3 py-1 text-xs font-bold ${CATEGORY_BADGE_CLASSES[task.category]}`}
-                        >
-                          {task.category}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#4B5563] tabular-nums">
-                        <span>{task.basePoints} pts base</span>
-                        {taskFeedback && (
-                          <span className="rounded-full bg-emerald-100 px-3 py-1 font-bold text-[#2E7D00]">
-                            +{taskFeedback.pointsEarned} pts
-                            {taskFeedback.bonusApplied ? " · bono +20%" : ""}
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    {task.type === "simple" ? (
+                      <button
+                        type="button"
+                        disabled={isPendingCreate}
+                        onClick={() => handleComplete(task)}
+                        className={`flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-between gap-3 rounded-xl border-2 border-b-4 px-4 py-3 text-left transition-all active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none motion-reduce:active:translate-y-0 ${
+                          isRecentlyCompleted
+                            ? "border-[#1E5400] bg-emerald-50"
+                            : "border-[#E5E7EB] bg-white hover:bg-[#F7F8FA]"
+                        }`}
+                      >
+                        <span className="min-w-0 flex-1 space-y-1">
+                          <span className="flex flex-wrap items-center gap-2">
+                            <span className="truncate text-sm font-bold text-[#1F2937]">
+                              {task.title}
+                            </span>
+                            <span
+                              className={`rounded-full px-3 py-0.5 text-xs font-bold ${CATEGORY_BADGE_CLASSES[task.category]}`}
+                            >
+                              {task.category}
+                            </span>
                           </span>
-                        )}
+                          <span className="block text-xs font-semibold text-[#4B5563] tabular-nums">
+                            {expectedPoints.bonusApplied
+                              ? `${task.basePoints} pts base · afinidad +${Math.round(expectedPoints.appliedBonusRate * 100)}%`
+                              : `${task.basePoints} pts base`}
+                          </span>
+                        </span>
+
+                        <span className="shrink-0 rounded-xl bg-[#2E7D00] px-3 py-1.5 text-xs font-extrabold text-white tabular-nums">
+                          +{expectedPoints.pointsEarned} pts
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex min-h-[44px] min-w-0 flex-1 items-center justify-between gap-3 rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-4 py-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="truncate text-sm font-bold text-[#1F2937]">
+                              {task.title}
+                            </p>
+                            <span
+                              className={`rounded-full px-3 py-0.5 text-xs font-bold ${CATEGORY_BADGE_CLASSES[task.category]}`}
+                            >
+                              {task.category}
+                            </span>
+                          </div>
+                          <p className="text-xs font-semibold text-[#4B5563] tabular-nums">
+                            {task.basePoints} pts base · misión compuesta
+                          </p>
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     <div className="flex shrink-0 items-center gap-2">
-                      {task.type === "simple" && (
-                        <button
-                          type="button"
-                          disabled={isPendingCreate}
-                          onClick={() => handleComplete(task)}
-                          className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#1E5400] border-b-4 bg-[#2E7D00] px-4 py-2 text-xs font-bold text-white tabular-nums transition-all active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none motion-reduce:active:translate-y-0"
-                        >
-                          +{task.basePoints} pts
-                        </button>
-                      )}
                       <button
                         type="button"
                         disabled={isPendingCreate}
                         onClick={() => startEditing(task)}
+                        aria-label={`Editar ${task.title}`}
                         className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#E5E7EB] border-b-4 bg-white px-3 py-2 text-xs font-bold text-[#4B5563] transition-all active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none motion-reduce:active:translate-y-0"
                       >
                         Editar
@@ -460,6 +576,7 @@ export function TaskPoolSection({
                         type="button"
                         disabled={isPendingCreate}
                         onClick={() => handleArchive(task.id)}
+                        aria-label={`Archivar ${task.title}`}
                         className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#E5E7EB] border-b-4 bg-white px-3 py-2 text-xs font-bold text-[#4B5563] transition-all active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none motion-reduce:active:translate-y-0"
                       >
                         Archivar
@@ -472,6 +589,8 @@ export function TaskPoolSection({
           })}
         </ul>
       )}
-    </div>
+
+      <CompletionFeedbackToast feedback={feedback} onDismiss={clearFeedback} />
+    </section>
   );
 }
