@@ -95,6 +95,12 @@ function assertNonNegativeFinite(value: number, fieldName: string): void {
   }
 }
 
+function assertNonEmptyString(value: string, fieldName: string): void {
+  if (value.length === 0) {
+    throw new RangeError(`${fieldName} must be a non-empty string`);
+  }
+}
+
 export function calculateTaskPoints({
   basePoints,
   taskCategory,
@@ -139,14 +145,16 @@ export function calculateCompoundMissionProgress({
 
   for (const item of items) {
     if (item.completedBy !== null) {
+      assertNonEmptyString(item.completedBy, "completedBy");
       completedItems += 1;
       uniqueContributors.add(item.completedBy);
     }
   }
 
   const contributorIds = Array.from(uniqueContributors);
+  // Multiplicar antes de dividir evita imprecisión IEEE-754 (p. ej. 23/40).
   const percentage =
-    totalItems === 0 ? 0 : Math.round((completedItems / totalItems) * 100);
+    totalItems === 0 ? 0 : Math.round((completedItems * 100) / totalItems);
   const isCompleted = totalItems > 0 && completedItems === totalItems;
   const itemBasePoints =
     basePoints === 0 || totalItems === 0
@@ -193,6 +201,7 @@ export function rankWeeklyLeaderboard(
   entries: ReadonlyArray<WeeklyLeaderboardEntryInput>,
 ): RankedLeaderboardEntry[] {
   const prepared = entries.map((entry) => {
+    assertNonEmptyString(entry.memberId, "memberId");
     assertNonNegativeInteger(entry.totalPoints, "totalPoints");
 
     let parsedTimestamp: number | null = null;
@@ -226,7 +235,8 @@ export function rankWeeklyLeaderboard(
       return a.parsedTimestamp - b.parsedTimestamp;
     }
 
-    return a.entry.memberId.localeCompare(b.entry.memberId);
+    // Locale fijo para garantizar desempate idéntico entre navegador y Node.
+    return a.entry.memberId.localeCompare(b.entry.memberId, "en");
   });
 
   return prepared.map(({ entry }, index) => ({
@@ -252,7 +262,8 @@ export function calculateMemberProgress(
   const currentLevelXp = totalXp % xpPerLevel;
   const level = Math.floor(totalXp / xpPerLevel) + 1;
   const xpToNextLevel = xpPerLevel - currentLevelXp;
-  const progressPercentage = Math.floor((currentLevelXp / xpPerLevel) * 100);
+  // Multiplicar antes de dividir evita imprecisión IEEE-754 (p. ej. 29/100, 57/100).
+  const progressPercentage = Math.floor((currentLevelXp * 100) / xpPerLevel);
 
   return {
     totalXp,

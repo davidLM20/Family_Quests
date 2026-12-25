@@ -277,6 +277,24 @@ describe("calculateCompoundMissionProgress", () => {
     });
   });
 
+  it("evita imprecisión IEEE-754 al redondear porcentaje (23/40 -> 58%)", () => {
+    const items = Array.from({ length: 40 }, (_, index) => ({
+      completedBy: index < 23 ? "member-1" : null,
+    }));
+
+    expect(
+      calculateCompoundMissionProgress({
+        basePoints: 400,
+        items,
+      }),
+    ).toMatchObject({
+      totalItems: 40,
+      completedItems: 23,
+      percentage: 58,
+      isCompleted: false,
+    });
+  });
+
   it("lanza RangeError en entradas inválidas", () => {
     expect(() =>
       calculateCompoundMissionProgress({ basePoints: -10, items: [] }),
@@ -296,6 +314,12 @@ describe("calculateCompoundMissionProgress", () => {
         basePoints: 100,
         items: [],
         closureBonusRate: Number.NaN,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      calculateCompoundMissionProgress({
+        basePoints: 100,
+        items: [{ completedBy: "" }],
       }),
     ).toThrow(RangeError);
   });
@@ -412,7 +436,12 @@ describe("rankWeeklyLeaderboard", () => {
     expect(entries).toEqual(snapshot);
   });
 
-  it("lanza RangeError en fecha inválida o puntaje negativo/no entero", () => {
+  it("lanza RangeError en fecha inválida, memberId vacío o puntaje negativo/no entero", () => {
+    expect(() =>
+      rankWeeklyLeaderboard([
+        { memberId: "", totalPoints: 10, lastLogAt: null },
+      ]),
+    ).toThrow(RangeError);
     expect(() =>
       rankWeeklyLeaderboard([
         { memberId: "m-1", totalPoints: 10, lastLogAt: "fecha-invalida" },
@@ -474,6 +503,24 @@ describe("pointsToXp y calculateMemberProgress", () => {
       xpForNextLevel: 100,
       xpToNextLevel: 50,
       progressPercentage: 50,
+    });
+  });
+
+  it("evita imprecisión IEEE-754 en progressPercentage (29, 57, 58, 129, 157 y 158 XP)", () => {
+    expect(calculateMemberProgress(29).progressPercentage).toBe(29);
+    expect(calculateMemberProgress(57).progressPercentage).toBe(57);
+    expect(calculateMemberProgress(58).progressPercentage).toBe(58);
+    expect(calculateMemberProgress(129)).toMatchObject({
+      level: 2,
+      progressPercentage: 29,
+    });
+    expect(calculateMemberProgress(157)).toMatchObject({
+      level: 2,
+      progressPercentage: 57,
+    });
+    expect(calculateMemberProgress(158)).toMatchObject({
+      level: 2,
+      progressPercentage: 58,
     });
   });
 
