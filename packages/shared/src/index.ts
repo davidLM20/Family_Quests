@@ -1,3 +1,16 @@
+export {
+  calculateTaskPointsInputSchema,
+  companionAffinitySchema,
+  compoundMissionItemInputSchema,
+  compoundMissionPayoutSchema,
+  compoundMissionProgressInputSchema,
+  compoundMissionProgressResultSchema,
+  memberProgressSchema,
+  rankedLeaderboardEntrySchema,
+  taskCategorySchema,
+  taskPointsResultSchema,
+  weeklyLeaderboardInputSchema,
+} from "./gamification.js";
 export { type HealthResponse, healthResponseSchema } from "./health.js";
 export {
   type CreateHouseholdInput,
@@ -11,3 +24,27 @@ export {
   type Member,
   memberSchema,
 } from "./household.js";
+export {
+  type CalculateTaskPointsInput,
+  COMPANION_AFFINITIES,
+  type CompanionAffinity,
+  type CompoundMissionItemInput,
+  type CompoundMissionPayout,
+  type CompoundMissionProgressInput,
+  type CompoundMissionProgressResult,
+  calculateCompoundMissionProgress,
+  calculateMemberProgress,
+  calculateTaskPoints,
+  DEFAULT_COMPANION_BONUS_RATE,
+  DEFAULT_COMPOUND_CLOSURE_BONUS_RATE,
+  type MemberProgress,
+  POINTS_TO_XP_RATIO,
+  pointsToXp,
+  type RankedLeaderboardEntry,
+  rankWeeklyLeaderboard,
+  TASK_CATEGORIES,
+  type TaskCategory,
+  type TaskPointsResult,
+  type WeeklyLeaderboardEntryInput,
+  XP_PER_LEVEL,
+} from "./points-engine.js";
