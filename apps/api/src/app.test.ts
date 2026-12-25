@@ -64,4 +64,49 @@ describe("GET /health", () => {
       "Content-Type",
     );
   });
+
+  it("permite preflight CORS con PATCH y DELETE además de GET y POST", async () => {
+    const patchPreflight = await app.request(
+      "/tasks/11111111-1111-4111-8111-111111111111",
+      {
+        method: "OPTIONS",
+        headers: {
+          Origin: expectedOrigin,
+          "Access-Control-Request-Method": "PATCH",
+          "Access-Control-Request-Headers": "Authorization, Content-Type",
+        },
+      },
+    );
+
+    const deletePreflight = await app.request(
+      "/tasks/11111111-1111-4111-8111-111111111111",
+      {
+        method: "OPTIONS",
+        headers: {
+          Origin: expectedOrigin,
+          "Access-Control-Request-Method": "DELETE",
+          "Access-Control-Request-Headers": "Authorization",
+        },
+      },
+    );
+
+    expect(patchPreflight.status).toBe(204);
+    expect(
+      patchPreflight.headers.get("access-control-allow-methods"),
+    ).toContain("GET");
+    expect(
+      patchPreflight.headers.get("access-control-allow-methods"),
+    ).toContain("POST");
+    expect(
+      patchPreflight.headers.get("access-control-allow-methods"),
+    ).toContain("PATCH");
+    expect(
+      patchPreflight.headers.get("access-control-allow-methods"),
+    ).toContain("DELETE");
+
+    expect(deletePreflight.status).toBe(204);
+    expect(
+      deletePreflight.headers.get("access-control-allow-methods"),
+    ).toContain("DELETE");
+  });
 });

@@ -1,5 +1,6 @@
 import type { HouseholdDetailResponse } from "@family-quests/shared";
 import type { Session } from "@supabase/supabase-js";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getMyHousehold } from "./api/household.js";
 import { AuthForm } from "./components/AuthForm.js";
@@ -17,6 +18,7 @@ type HouseholdState =
   | { status: "error"; message: string };
 
 export function App() {
+  const queryClient = useQueryClient();
   const [authReady, setAuthReady] = useState(supabase === null);
   const [session, setSession] = useState<Session | null>(null);
   const [householdState, setHouseholdState] = useState<HouseholdState>({
@@ -99,8 +101,10 @@ export function App() {
 
   const userId = session?.user.id ?? null;
 
-  // Trigger household fetch only when the authenticated user changes, not on token refreshes.
+  // Trigger household fetch and reset QueryClient cache whenever the authenticated user changes.
   useEffect(() => {
+    queryClient.clear();
+
     if (!userId) {
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
@@ -119,9 +123,10 @@ export function App() {
       abortControllerRef.current = null;
       requestIdRef.current += 1;
     };
-  }, [userId, loadHousehold]);
+  }, [userId, loadHousehold, queryClient]);
 
   const handleSignOut = () => {
+    queryClient.clear();
     if (!supabase) {
       return;
     }
@@ -185,8 +190,28 @@ export function App() {
 
           {householdState.status === "ready" && (
             <HouseholdView
+              apiUrl={API_URL}
+              accessToken={session.access_token}
               detail={householdState.data}
               currentUserId={session.user.id}
+              onBalanceChange={(memberId, balance) =>
+                setHouseholdState((prev) => {
+                  if (prev.status !== "ready") {
+                    return prev;
+                  }
+                  return {
+                    status: "ready",
+                    data: {
+                      ...prev.data,
+                      members: prev.data.members.map((member) =>
+                        member.id === memberId
+                          ? { ...member, xp: balance.xp, coins: balance.coins }
+                          : member,
+                      ),
+                    },
+                  };
+                })
+              }
               onSignOut={handleSignOut}
             />
           )}
