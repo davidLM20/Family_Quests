@@ -1,19 +1,29 @@
 import type { HouseholdDetailResponse } from "@family-quests/shared";
 import { useEffect, useRef, useState } from "react";
+import type { MemberBalance } from "../hooks/useTasks.js";
+import { TaskPoolSection } from "./TaskPoolSection.js";
 
 interface HouseholdViewProps {
+  apiUrl: string;
+  accessToken: string;
   detail: HouseholdDetailResponse;
   currentUserId: string;
+  onBalanceChange: (memberId: string, balance: MemberBalance) => void;
   onSignOut: () => void;
 }
 
 export function HouseholdView({
+  apiUrl,
+  accessToken,
   detail,
   currentUserId,
+  onBalanceChange,
   onSignOut,
 }: HouseholdViewProps) {
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const currentMember =
+    detail.members.find((member) => member.userId === currentUserId) ?? null;
 
   useEffect(() => {
     return () => {
@@ -40,7 +50,7 @@ export function HouseholdView({
   };
 
   return (
-    <section className="mx-auto max-w-lg space-y-4">
+    <section className="mx-auto max-w-2xl space-y-4">
       <div className="rounded-2xl border-2 border-[#E5E7EB] border-b-4 bg-white p-6">
         <header className="flex items-start justify-between gap-3">
           <div className="space-y-1">
@@ -79,6 +89,14 @@ export function HouseholdView({
           </button>
         </div>
       </div>
+
+      <TaskPoolSection
+        apiUrl={apiUrl}
+        accessToken={accessToken}
+        householdId={detail.household.id}
+        currentMember={currentMember}
+        onBalanceChange={onBalanceChange}
+      />
 
       <div className="rounded-2xl border-2 border-[#E5E7EB] border-b-4 bg-white p-6">
         <div className="flex items-center justify-between gap-3">

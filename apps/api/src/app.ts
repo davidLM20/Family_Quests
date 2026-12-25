@@ -12,11 +12,17 @@ import {
   createDrizzleHouseholdRepository,
   type HouseholdRepository,
 } from "./repositories/household.js";
+import {
+  createDrizzleTaskRepository,
+  type TaskRepository,
+} from "./repositories/task.js";
 import { createHouseholdRoutes } from "./routes/households.js";
+import { createTaskRoutes } from "./routes/tasks.js";
 
 export interface CreateAppOptions {
   authVerifier?: AuthVerifier;
   householdRepo?: HouseholdRepository;
+  taskRepo?: TaskRepository;
 }
 
 export function createApp(options: CreateAppOptions = {}) {
@@ -24,6 +30,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const authVerifier = options.authVerifier ?? createSupabaseJwtVerifier();
   const householdRepo =
     options.householdRepo ?? createDrizzleHouseholdRepository(getDb);
+  const taskRepo = options.taskRepo ?? createDrizzleTaskRepository(getDb);
 
   const app = new Hono();
 
@@ -32,7 +39,7 @@ export function createApp(options: CreateAppOptions = {}) {
     "*",
     cors({
       origin: [allowedOrigin],
-      allowMethods: ["GET", "POST", "OPTIONS"],
+      allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
       allowHeaders: ["Authorization", "Content-Type"],
     }),
   );
@@ -49,6 +56,10 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use("/households", authMiddleware);
   app.use("/households/*", authMiddleware);
   app.route("/households", createHouseholdRoutes(householdRepo));
+
+  app.use("/tasks", authMiddleware);
+  app.use("/tasks/*", authMiddleware);
+  app.route("/tasks", createTaskRoutes(taskRepo));
 
   app.onError((_err, c) => {
     return c.json({ error: "Internal Server Error" }, 500);

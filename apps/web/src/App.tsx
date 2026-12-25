@@ -185,8 +185,28 @@ export function App() {
 
           {householdState.status === "ready" && (
             <HouseholdView
+              apiUrl={API_URL}
+              accessToken={session.access_token}
               detail={householdState.data}
               currentUserId={session.user.id}
+              onBalanceChange={(memberId, balance) =>
+                setHouseholdState((prev) => {
+                  if (prev.status !== "ready") {
+                    return prev;
+                  }
+                  return {
+                    status: "ready",
+                    data: {
+                      ...prev.data,
+                      members: prev.data.members.map((member) =>
+                        member.id === memberId
+                          ? { ...member, xp: balance.xp, coins: balance.coins }
+                          : member,
+                      ),
+                    },
+                  };
+                })
+              }
               onSignOut={handleSignOut}
             />
           )}
