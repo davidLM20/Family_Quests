@@ -34,6 +34,56 @@ async function readErrorMessage(response: Response): Promise<string> {
   return `Request failed with status ${response.status}`;
 }
 
+interface RequestJsonOptions<T> {
+  baseUrl: string;
+  path: string;
+  token: string;
+  method?: "POST" | "PATCH" | "DELETE";
+  body?: unknown;
+  signal?: AbortSignal;
+  fetchImpl: typeof fetch;
+  schema: { parse: (input: unknown) => T };
+}
+
+async function requestJson<T>({
+  baseUrl,
+  path,
+  token,
+  method,
+  body,
+  signal,
+  fetchImpl,
+  schema,
+}: RequestJsonOptions<T>): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    Authorization: `Bearer ${token}`,
+  };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  const init: RequestInit = { headers };
+  if (method) {
+    init.method = method;
+  }
+  if (body !== undefined) {
+    init.body = JSON.stringify(body);
+  }
+  if (signal) {
+    init.signal = signal;
+  }
+
+  const response = await fetchImpl(buildUrl(baseUrl, path), init);
+
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response));
+  }
+
+  const data: unknown = await response.json();
+  return schema.parse(data);
+}
+
 export async function listTasks(
   baseUrl: string,
   token: string,
@@ -47,27 +97,14 @@ export async function listTasks(
     params.set("category", parsedQuery.category);
   }
 
-  const init: RequestInit = {
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-  };
-  if (signal) {
-    init.signal = signal;
-  }
-
-  const response = await fetchImpl(
-    buildUrl(baseUrl, `/tasks?${params.toString()}`),
-    init,
-  );
-
-  if (!response.ok) {
-    throw new Error(await readErrorMessage(response));
-  }
-
-  const data: unknown = await response.json();
-  return taskListResponseSchema.parse(data);
+  return requestJson({
+    baseUrl,
+    path: `/tasks?${params.toString()}`,
+    token,
+    signal,
+    fetchImpl,
+    schema: taskListResponseSchema,
+  });
 }
 
 export async function createTask(
@@ -77,22 +114,15 @@ export async function createTask(
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskResponse> {
   const payload = createTaskInputSchema.parse(input);
-  const response = await fetchImpl(buildUrl(baseUrl, "/tasks"), {
+  return requestJson({
+    baseUrl,
+    path: "/tasks",
+    token,
     method: "POST",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
+    body: payload,
+    fetchImpl,
+    schema: taskResponseSchema,
   });
-
-  if (!response.ok) {
-    throw new Error(await readErrorMessage(response));
-  }
-
-  const data: unknown = await response.json();
-  return taskResponseSchema.parse(data);
 }
 
 export async function updateTask(
@@ -103,22 +133,15 @@ export async function updateTask(
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskResponse> {
   const payload = updateTaskInputSchema.parse(input);
-  const response = await fetchImpl(buildUrl(baseUrl, `/tasks/${taskId}`), {
+  return requestJson({
+    baseUrl,
+    path: `/tasks/${encodeURIComponent(taskId)}`,
+    token,
     method: "PATCH",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
+    body: payload,
+    fetchImpl,
+    schema: taskResponseSchema,
   });
-
-  if (!response.ok) {
-    throw new Error(await readErrorMessage(response));
-  }
-
-  const data: unknown = await response.json();
-  return taskResponseSchema.parse(data);
 }
 
 export async function archiveTask(
@@ -127,20 +150,14 @@ export async function archiveTask(
   taskId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskResponse> {
-  const response = await fetchImpl(buildUrl(baseUrl, `/tasks/${taskId}`), {
+  return requestJson({
+    baseUrl,
+    path: `/tasks/${encodeURIComponent(taskId)}`,
+    token,
     method: "DELETE",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
-    },
+    fetchImpl,
+    schema: taskResponseSchema,
   });
-
-  if (!response.ok) {
-    throw new Error(await readErrorMessage(response));
-  }
-
-  const data: unknown = await response.json();
-  return taskResponseSchema.parse(data);
 }
 
 export async function completeTask(
@@ -149,21 +166,12 @@ export async function completeTask(
   taskId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<CompleteTaskResponse> {
-  const response = await fetchImpl(
-    buildUrl(baseUrl, `/tasks/${taskId}/complete`),
-    {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-    },
-  );
-
-  if (!response.ok) {
-    throw new Error(await readErrorMessage(response));
-  }
-
-  const data: unknown = await response.json();
-  return completeTaskResponseSchema.parse(data);
+  return requestJson({
+    baseUrl,
+    path: `/tasks/${encodeURIComponent(taskId)}/complete`,
+    token,
+    method: "POST",
+    fetchImpl,
+    schema: completeTaskResponseSchema,
+  });
 }

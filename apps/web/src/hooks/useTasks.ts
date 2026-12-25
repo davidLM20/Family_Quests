@@ -15,6 +15,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import {
   archiveTask,
   completeTask,
@@ -157,6 +158,26 @@ export function rollbackTasksCache(
   queryClient.setQueryData(tasksQueryKey(householdId), previousTasks);
 }
 
+export function applyMemberBalanceDelta(
+  queryClient: QueryClient,
+  householdId: string,
+  memberId: string,
+  delta: MemberBalance,
+  fallbackBalance?: MemberBalance,
+): MemberBalance {
+  const balanceKey = memberBalanceQueryKey(householdId, memberId);
+  const currentBalance = queryClient.getQueryData<MemberBalance>(balanceKey) ??
+    fallbackBalance ?? { xp: 0, coins: 0 };
+
+  const nextBalance: MemberBalance = {
+    xp: Math.max(0, currentBalance.xp + delta.xp),
+    coins: Math.max(0, currentBalance.coins + delta.coins),
+  };
+
+  queryClient.setQueryData<MemberBalance>(balanceKey, nextBalance);
+  return nextBalance;
+}
+
 export function applyOptimisticCompleteTask(
   queryClient: QueryClient,
   params: {
@@ -166,16 +187,21 @@ export function applyOptimisticCompleteTask(
     companionAffinity?: CompanionAffinity | null;
     bonusRate?: number;
     fallbackBalance?: MemberBalance;
+    preferFallbackBalance?: boolean;
   },
 ): {
   previousBalance: MemberBalance | undefined;
+  xpDelta: number;
+  coinsDelta: number;
   estimatedPoints: TaskPointsResult;
   nextBalance: MemberBalance;
 } {
   const balanceKey = memberBalanceQueryKey(params.householdId, params.memberId);
   const previousBalance = queryClient.getQueryData<MemberBalance>(balanceKey);
-  const baseBalance = previousBalance ??
-    params.fallbackBalance ?? { xp: 0, coins: 0 };
+  const baseBalance =
+    params.preferFallbackBalance && params.fallbackBalance
+      ? params.fallbackBalance
+      : (previousBalance ?? params.fallbackBalance ?? { xp: 0, coins: 0 });
 
   const estimatedPoints = calculateTaskPoints({
     basePoints: params.task.basePoints,
@@ -184,15 +210,55 @@ export function applyOptimisticCompleteTask(
     bonusRate: params.bonusRate,
   });
   const xpDelta = pointsToXp(estimatedPoints.pointsEarned);
+  const coinsDelta = estimatedPoints.coinsEarned;
 
   const nextBalance: MemberBalance = {
     xp: baseBalance.xp + xpDelta,
-    coins: baseBalance.coins + estimatedPoints.coinsEarned,
+    coins: baseBalance.coins + coinsDelta,
   };
 
   queryClient.setQueryData<MemberBalance>(balanceKey, nextBalance);
 
-  return { previousBalance, estimatedPoints, nextBalance };
+  return {
+    previousBalance,
+    xpDelta,
+    coinsDelta,
+    estimatedPoints,
+    nextBalance,
+  };
+}
+
+export function rollbackMemberBalanceByDelta(
+  queryClient: QueryClient,
+  householdId: string,
+  memberId: string,
+  delta: MemberBalance,
+  fallbackBalance?: MemberBalance,
+): MemberBalance {
+  return applyMemberBalanceDelta(
+    queryClient,
+    householdId,
+    memberId,
+    { xp: -delta.xp, coins: -delta.coins },
+    fallbackBalance,
+  );
+}
+
+// Completar tareas solo incrementa xp/coins; ante respuestas fuera de orden gana el saldo más alto.
+export function pickLatestMemberBalance(
+  current: MemberBalance | null,
+  candidate: MemberBalance,
+): MemberBalance {
+  if (!current) {
+    return candidate;
+  }
+  if (
+    candidate.xp > current.xp ||
+    (candidate.xp === current.xp && candidate.coins > current.coins)
+  ) {
+    return candidate;
+  }
+  return current;
 }
 
 export function reconcileMemberBalance(
@@ -209,18 +275,6 @@ export function reconcileMemberBalance(
     nextBalance,
   );
   return nextBalance;
-}
-
-export function rollbackMemberBalance(
-  queryClient: QueryClient,
-  householdId: string,
-  memberId: string,
-  previousBalance: MemberBalance | undefined,
-): void {
-  queryClient.setQueryData(
-    memberBalanceQueryKey(householdId, memberId),
-    previousBalance,
-  );
 }
 
 export interface UseTasksOptions {
@@ -241,6 +295,36 @@ export function useTasks({
   onBalanceChange,
 }: UseTasksOptions) {
   const queryClient = useQueryClient();
+  const [pendingTaskIds, setPendingTaskIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const inFlightCompletesRef = useRef(0);
+  const latestConfirmedRef = useRef<{
+    memberId: string;
+    balance: MemberBalance;
+  } | null>(null);
+
+  const memberId = currentMember?.id ?? null;
+  const memberXp = currentMember?.xp ?? 0;
+  const memberCoins = currentMember?.coins ?? 0;
+  const scopeKey = `${householdId}:${memberId ?? ""}`;
+  const previousScopeKeyRef = useRef(scopeKey);
+
+  // Mantiene el caché de saldo alineado con currentMember cuando no hay completados en vuelo.
+  useEffect(() => {
+    if (previousScopeKeyRef.current !== scopeKey) {
+      previousScopeKeyRef.current = scopeKey;
+      inFlightCompletesRef.current = 0;
+      latestConfirmedRef.current = null;
+    }
+    if (!memberId || inFlightCompletesRef.current > 0) {
+      return;
+    }
+    queryClient.setQueryData<MemberBalance>(
+      memberBalanceQueryKey(householdId, memberId),
+      { xp: memberXp, coins: memberCoins },
+    );
+  }, [queryClient, householdId, memberId, memberXp, memberCoins, scopeKey]);
 
   const tasksQuery = useQuery({
     queryKey: tasksQueryKey(householdId),
@@ -264,7 +348,13 @@ export function useTasks({
       await queryClient.cancelQueries({
         queryKey: tasksQueryKey(householdId),
       });
-      return applyOptimisticCreateTask(queryClient, householdId, input);
+      const tempId = crypto.randomUUID();
+      setPendingTaskIds((prev) => {
+        const next = new Set(prev);
+        next.add(tempId);
+        return next;
+      });
+      return applyOptimisticCreateTask(queryClient, householdId, input, tempId);
     },
     onError: (_error, _input, context) => {
       if (context) {
@@ -281,7 +371,17 @@ export function useTasks({
         );
       }
     },
-    onSettled: () => {
+    onSettled: (_data, _error, _input, context) => {
+      if (context) {
+        setPendingTaskIds((prev) => {
+          if (!prev.has(context.optimisticTask.id)) {
+            return prev;
+          }
+          const next = new Set(prev);
+          next.delete(context.optimisticTask.id);
+          return next;
+        });
+      }
       void queryClient.invalidateQueries({
         queryKey: tasksQueryKey(householdId),
       });
@@ -344,6 +444,9 @@ export function useTasks({
         return undefined;
       }
 
+      const isFirstInFlight = inFlightCompletesRef.current === 0;
+      inFlightCompletesRef.current += 1;
+
       const fallbackBalance: MemberBalance = {
         xp: currentMember.xp,
         coins: currentMember.coins,
@@ -354,11 +457,14 @@ export function useTasks({
         task,
         companionAffinity,
         fallbackBalance,
+        preferFallbackBalance: isFirstInFlight,
       });
       onBalanceChange?.(currentMember.id, snapshot.nextBalance);
+
       return {
         memberId: currentMember.id,
-        previousBalance: snapshot.previousBalance,
+        xpDelta: snapshot.xpDelta,
+        coinsDelta: snapshot.coinsDelta,
         fallbackBalance,
       };
     },
@@ -366,29 +472,73 @@ export function useTasks({
       if (!context) {
         return;
       }
-      rollbackMemberBalance(
+      const rolledBack = rollbackMemberBalanceByDelta(
         queryClient,
         householdId,
         context.memberId,
-        context.previousBalance,
+        { xp: context.xpDelta, coins: context.coinsDelta },
+        context.fallbackBalance,
       );
-      onBalanceChange?.(
-        context.memberId,
-        context.previousBalance ?? context.fallbackBalance,
-      );
+      onBalanceChange?.(context.memberId, rolledBack);
     },
-    onSuccess: (response) => {
-      const reconciled = reconcileMemberBalance(
-        queryClient,
-        householdId,
-        response.member,
+    onSuccess: (response, _task, context) => {
+      const serverBalance: MemberBalance = {
+        xp: response.member.xp,
+        coins: response.member.coins,
+      };
+      const currentLatest =
+        latestConfirmedRef.current?.memberId === response.member.id
+          ? latestConfirmedRef.current.balance
+          : null;
+      latestConfirmedRef.current = {
+        memberId: response.member.id,
+        balance: pickLatestMemberBalance(currentLatest, serverBalance),
+      };
+
+      // Si siguen otros completados en vuelo, solo ajustamos la diferencia real vs estimada (p. ej. bono +20%).
+      if (context && inFlightCompletesRef.current > 1) {
+        const xpDiff =
+          pointsToXp(response.points.pointsEarned) - context.xpDelta;
+        const coinsDiff = response.points.coinsEarned - context.coinsDelta;
+        if (xpDiff !== 0 || coinsDiff !== 0) {
+          const adjusted = applyMemberBalanceDelta(
+            queryClient,
+            householdId,
+            context.memberId,
+            { xp: xpDiff, coins: coinsDiff },
+            context.fallbackBalance,
+          );
+          onBalanceChange?.(context.memberId, adjusted);
+        }
+      }
+    },
+    onSettled: (_data, _error, _task, context) => {
+      if (!context) {
+        return;
+      }
+      inFlightCompletesRef.current = Math.max(
+        0,
+        inFlightCompletesRef.current - 1,
       );
-      onBalanceChange?.(response.member.id, reconciled);
+
+      if (inFlightCompletesRef.current === 0) {
+        const latestConfirmed = latestConfirmedRef.current;
+        latestConfirmedRef.current = null;
+        if (latestConfirmed?.memberId === context.memberId) {
+          const reconciled = reconcileMemberBalance(queryClient, householdId, {
+            id: latestConfirmed.memberId,
+            xp: latestConfirmed.balance.xp,
+            coins: latestConfirmed.balance.coins,
+          });
+          onBalanceChange?.(latestConfirmed.memberId, reconciled);
+        }
+      }
     },
   });
 
   return {
     tasksQuery,
+    pendingTaskIds,
     createTaskMutation,
     updateTaskMutation,
     archiveTaskMutation,

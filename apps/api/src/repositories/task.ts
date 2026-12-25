@@ -259,6 +259,7 @@ export function createDrizzleTaskRepository(
           throw new HouseholdMembershipRequiredError();
         }
 
+        // FOR SHARE evita que un PATCH/DELETE concurrente archive o cambie a compound entre el SELECT y el INSERT.
         const [taskRow] = await tx
           .select()
           .from(tasks)
@@ -268,7 +269,8 @@ export function createDrizzleTaskRepository(
               eq(tasks.householdId, member.householdId),
             ),
           )
-          .limit(1);
+          .limit(1)
+          .for("share");
 
         if (!taskRow) {
           throw new TaskNotFoundError();

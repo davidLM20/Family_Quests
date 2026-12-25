@@ -20,6 +20,18 @@ interface CompletionFeedback {
   bonusApplied: boolean;
 }
 
+function parseStrictBasePoints(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const value = Number(trimmed);
+  if (!Number.isInteger(value) || value < 1 || value > 1000) {
+    return null;
+  }
+  return value;
+}
+
 interface TaskPoolSectionProps {
   apiUrl: string;
   accessToken: string;
@@ -37,6 +49,7 @@ export function TaskPoolSection({
 }: TaskPoolSectionProps) {
   const {
     tasksQuery,
+    pendingTaskIds,
     createTaskMutation,
     updateTaskMutation,
     archiveTaskMutation,
@@ -61,6 +74,7 @@ export function TaskPoolSection({
 
   const [feedback, setFeedback] = useState<CompletionFeedback | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const feedbackTokenRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -69,6 +83,14 @@ export function TaskPoolSection({
       }
     };
   }, []);
+
+  const clearFeedback = () => {
+    if (feedbackTimerRef.current !== null) {
+      clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = null;
+    }
+    setFeedback(null);
+  };
 
   const showFeedback = (next: CompletionFeedback) => {
     setFeedback(next);
@@ -84,18 +106,14 @@ export function TaskPoolSection({
   const handleCreate = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmedTitle = title.trim();
-    const parsedPoints = Number.parseInt(basePoints, 10);
+    const parsedPoints = parseStrictBasePoints(basePoints);
 
     if (!trimmedTitle) {
       setFormError("Escribe un nombre para la tarea.");
       return;
     }
-    if (
-      !Number.isInteger(parsedPoints) ||
-      parsedPoints < 1 ||
-      parsedPoints > 1000
-    ) {
-      setFormError("Los puntos deben ser un número entre 1 y 1000.");
+    if (parsedPoints === null) {
+      setFormError("Los puntos deben ser un número entero entre 1 y 1000.");
       return;
     }
 
@@ -123,6 +141,9 @@ export function TaskPoolSection({
   };
 
   const startEditing = (task: Task) => {
+    if (pendingTaskIds.has(task.id)) {
+      return;
+    }
     setEditingTaskId(task.id);
     setEditTitle(task.title);
     setEditCategory(task.category);
@@ -136,15 +157,10 @@ export function TaskPoolSection({
   ) => {
     event.preventDefault();
     const trimmedTitle = editTitle.trim();
-    const parsedPoints = Number.parseInt(editBasePoints, 10);
+    const parsedPoints = parseStrictBasePoints(editBasePoints);
 
-    if (
-      !trimmedTitle ||
-      !Number.isInteger(parsedPoints) ||
-      parsedPoints < 1 ||
-      parsedPoints > 1000
-    ) {
-      setFormError("Revisa el título y los puntos (1 a 1000).");
+    if (!trimmedTitle || parsedPoints === null) {
+      setFormError("Revisa el título y los puntos (entero entre 1 y 1000).");
       return;
     }
 
@@ -172,7 +188,13 @@ export function TaskPoolSection({
   };
 
   const handleComplete = (task: Task) => {
+    if (pendingTaskIds.has(task.id)) {
+      return;
+    }
     setFormError(null);
+    feedbackTokenRef.current += 1;
+    const attemptToken = feedbackTokenRef.current;
+
     showFeedback({
       taskId: task.id,
       pointsEarned: task.basePoints,
@@ -181,14 +203,18 @@ export function TaskPoolSection({
 
     completeTaskMutation.mutate(task, {
       onSuccess: (response) => {
-        showFeedback({
-          taskId: task.id,
-          pointsEarned: response.points.pointsEarned,
-          bonusApplied: response.points.bonusApplied,
-        });
+        if (feedbackTokenRef.current === attemptToken) {
+          showFeedback({
+            taskId: task.id,
+            pointsEarned: response.points.pointsEarned,
+            bonusApplied: response.points.bonusApplied,
+          });
+        }
       },
       onError: (error) => {
-        setFeedback(null);
+        if (feedbackTokenRef.current === attemptToken) {
+          clearFeedback();
+        }
         setFormError(
           error instanceof Error
             ? error.message
@@ -199,6 +225,9 @@ export function TaskPoolSection({
   };
 
   const handleArchive = (taskId: string) => {
+    if (pendingTaskIds.has(taskId)) {
+      return;
+    }
     setFormError(null);
     if (editingTaskId === taskId) {
       setEditingTaskId(null);
@@ -218,6 +247,12 @@ export function TaskPoolSection({
 
   return (
     <div className="rounded-2xl border-2 border-[#E5E7EB] border-b-4 bg-white p-6">
+      <div aria-live="polite" className="sr-only">
+        {feedback
+          ? `+${feedback.pointsEarned} pts${feedback.bonusApplied ? " con bono +20%" : ""}`
+          : ""}
+      </div>
+
       <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-extrabold text-[#1F2937]">
@@ -263,6 +298,7 @@ export function TaskPoolSection({
             type="number"
             min={1}
             max={1000}
+            step={1}
             value={basePoints}
             onChange={(event) => setBasePoints(event.target.value)}
             aria-label="Puntos base"
@@ -273,7 +309,7 @@ export function TaskPoolSection({
         <button
           type="submit"
           disabled={createTaskMutation.isPending}
-          className="min-h-[44px] w-full cursor-pointer rounded-xl border-2 border-[#1E5400] border-b-4 bg-[#2E7D00] px-4 py-2 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 disabled:opacity-60 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+          className="min-h-[44px] w-full cursor-pointer rounded-xl border-2 border-[#1E5400] border-b-4 bg-[#2E7D00] px-4 py-2 text-sm font-bold text-white transition-all active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none motion-reduce:active:translate-y-0"
         >
           Agregar tarea
         </button>
@@ -315,6 +351,7 @@ export function TaskPoolSection({
         <ul className="mt-4 divide-y-2 divide-[#E5E7EB]">
           {tasks.map((task) => {
             const isEditing = editingTaskId === task.id;
+            const isPendingCreate = pendingTaskIds.has(task.id);
             const taskFeedback = feedback?.taskId === task.id ? feedback : null;
 
             return (
@@ -351,6 +388,7 @@ export function TaskPoolSection({
                         type="number"
                         min={1}
                         max={1000}
+                        step={1}
                         value={editBasePoints}
                         onChange={(event) =>
                           setEditBasePoints(event.target.value)
@@ -391,10 +429,7 @@ export function TaskPoolSection({
                       <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#4B5563] tabular-nums">
                         <span>{task.basePoints} pts base</span>
                         {taskFeedback && (
-                          <span
-                            aria-live="polite"
-                            className="rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-[#2E7D00]"
-                          >
+                          <span className="rounded-full bg-emerald-100 px-3 py-1 font-bold text-[#2E7D00]">
                             +{taskFeedback.pointsEarned} pts
                             {taskFeedback.bonusApplied ? " · bono +20%" : ""}
                           </span>
@@ -406,23 +441,26 @@ export function TaskPoolSection({
                       {task.type === "simple" && (
                         <button
                           type="button"
+                          disabled={isPendingCreate}
                           onClick={() => handleComplete(task)}
-                          className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#1E5400] border-b-4 bg-[#2E7D00] px-4 py-2 text-xs font-bold text-white tabular-nums transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+                          className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#1E5400] border-b-4 bg-[#2E7D00] px-4 py-2 text-xs font-bold text-white tabular-nums transition-all active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none motion-reduce:active:translate-y-0"
                         >
                           +{task.basePoints} pts
                         </button>
                       )}
                       <button
                         type="button"
+                        disabled={isPendingCreate}
                         onClick={() => startEditing(task)}
-                        className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#E5E7EB] border-b-4 bg-white px-3 py-2 text-xs font-bold text-[#4B5563] transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+                        className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#E5E7EB] border-b-4 bg-white px-3 py-2 text-xs font-bold text-[#4B5563] transition-all active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none motion-reduce:active:translate-y-0"
                       >
                         Editar
                       </button>
                       <button
                         type="button"
+                        disabled={isPendingCreate}
                         onClick={() => handleArchive(task.id)}
-                        className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#E5E7EB] border-b-4 bg-white px-3 py-2 text-xs font-bold text-[#4B5563] transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+                        className="min-h-[44px] cursor-pointer rounded-xl border-2 border-[#E5E7EB] border-b-4 bg-white px-3 py-2 text-xs font-bold text-[#4B5563] transition-all active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none motion-reduce:active:translate-y-0"
                       >
                         Archivar
                       </button>

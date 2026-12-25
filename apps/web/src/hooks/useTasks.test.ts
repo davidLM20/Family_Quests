@@ -2,15 +2,17 @@ import type { Task } from "@family-quests/shared";
 import { describe, expect, it } from "vitest";
 import { createQueryClient } from "../lib/query-client.js";
 import {
+  applyMemberBalanceDelta,
   applyOptimisticArchiveTask,
   applyOptimisticCompleteTask,
   applyOptimisticCreateTask,
   applyOptimisticUpdateTask,
   type MemberBalance,
   memberBalanceQueryKey,
+  pickLatestMemberBalance,
   reconcileCreatedTask,
   reconcileMemberBalance,
-  rollbackMemberBalance,
+  rollbackMemberBalanceByDelta,
   rollbackTasksCache,
   tasksQueryKey,
 } from "./useTasks.js";
@@ -70,13 +72,11 @@ describe("useTasks optimistic QueryClient helpers", () => {
     expect(optimisticList?.[0]?.title).toBe("Sacar basura");
     expect(optimisticList?.[0]?.type).toBe("simple");
 
-    // Simular rollback ante error
     rollbackTasksCache(queryClient, HOUSEHOLD_ID, previousTasks);
     expect(
       queryClient.getQueryData<Task[]>(tasksQueryKey(HOUSEHOLD_ID)),
     ).toEqual(INITIAL_TASKS);
 
-    // Re-aplicar y reconciliar con tarea del servidor
     applyOptimisticCreateTask(
       queryClient,
       HOUSEHOLD_ID,
@@ -152,7 +152,7 @@ describe("useTasks optimistic QueryClient helpers", () => {
     ).toEqual(INITIAL_TASKS);
   });
 
-  it("actualiza optimistamente xp/coins al completar (con afinidad +20%), revierte ante error y reconcilia con el servidor", () => {
+  it("actualiza optimistamente xp/coins al completar, revierte por delta sin borrar completados concurrentes y reconcilia fuera de orden", () => {
     const queryClient = createQueryClient();
     const initialBalance: MemberBalance = { xp: 30, coins: 12 };
     queryClient.setQueryData(
@@ -161,51 +161,95 @@ describe("useTasks optimistic QueryClient helpers", () => {
     );
 
     const kitchenTask = INITIAL_TASKS[0];
+    const cleanTask = INITIAL_TASKS[1];
     expect(kitchenTask).toBeDefined();
-    if (!kitchenTask) {
+    expect(cleanTask).toBeDefined();
+    if (!kitchenTask || !cleanTask) {
       return;
     }
 
-    const { previousBalance, estimatedPoints, nextBalance } =
-      applyOptimisticCompleteTask(queryClient, {
-        householdId: HOUSEHOLD_ID,
-        memberId: MEMBER_ID,
-        task: kitchenTask,
-        companionAffinity: "Cocina",
-      });
+    // Dos completados 1-tap concurrentes: +18 (con afinidad Cocina) y +20 (Limpieza)
+    const tap1 = applyOptimisticCompleteTask(queryClient, {
+      householdId: HOUSEHOLD_ID,
+      memberId: MEMBER_ID,
+      task: kitchenTask,
+      companionAffinity: "Cocina",
+    });
+    expect(tap1.estimatedPoints.bonusApplied).toBe(true);
+    expect(tap1.xpDelta).toBe(18);
+    expect(tap1.nextBalance).toEqual({ xp: 48, coins: 30 });
 
-    expect(estimatedPoints.bonusApplied).toBe(true);
-    expect(estimatedPoints.pointsEarned).toBe(18);
-    expect(nextBalance).toEqual({ xp: 48, coins: 30 });
-    expect(
-      queryClient.getQueryData<MemberBalance>(
-        memberBalanceQueryKey(HOUSEHOLD_ID, MEMBER_ID),
-      ),
-    ).toEqual({ xp: 48, coins: 30 });
+    const tap2 = applyOptimisticCompleteTask(queryClient, {
+      householdId: HOUSEHOLD_ID,
+      memberId: MEMBER_ID,
+      task: cleanTask,
+      companionAffinity: "Cocina",
+    });
+    expect(tap2.xpDelta).toBe(20);
+    expect(tap2.nextBalance).toEqual({ xp: 68, coins: 50 });
 
-    // Rollback ante fallo
-    rollbackMemberBalance(
+    // Si tap1 falla después de que tap2 ya se aplicó, el rollback por delta conserva el +20 de tap2
+    const afterPartialRollback = rollbackMemberBalanceByDelta(
       queryClient,
       HOUSEHOLD_ID,
       MEMBER_ID,
-      previousBalance,
+      { xp: tap1.xpDelta, coins: tap1.coinsDelta },
     );
-    expect(
-      queryClient.getQueryData<MemberBalance>(
-        memberBalanceQueryKey(HOUSEHOLD_ID, MEMBER_ID),
-      ),
-    ).toEqual(initialBalance);
+    expect(afterPartialRollback).toEqual({ xp: 50, coins: 32 });
 
-    // Reconciliación con respuesta autoritativa del servidor
+    // Respuestas fuera de orden: llega saldo más alto primero (68) y luego el anterior (48)
+    const afterFirstResponse = pickLatestMemberBalance(null, {
+      xp: 68,
+      coins: 50,
+    });
+    const afterOutOfOrderResponse = pickLatestMemberBalance(
+      afterFirstResponse,
+      { xp: 48, coins: 30 },
+    );
+    expect(afterOutOfOrderResponse).toEqual({ xp: 68, coins: 50 });
+
+    // Ajuste incremental de diferencia real vs estimada en vuelo y reconciliación final
+    const adjusted = applyMemberBalanceDelta(
+      queryClient,
+      HOUSEHOLD_ID,
+      MEMBER_ID,
+      { xp: 3, coins: 3 },
+    );
+    expect(adjusted).toEqual({ xp: 53, coins: 35 });
+
     reconcileMemberBalance(queryClient, HOUSEHOLD_ID, {
       id: MEMBER_ID,
-      xp: 50,
-      coins: 32,
+      xp: 68,
+      coins: 50,
     });
     expect(
       queryClient.getQueryData<MemberBalance>(
         memberBalanceQueryKey(HOUSEHOLD_ID, MEMBER_ID),
       ),
-    ).toEqual({ xp: 50, coins: 32 });
+    ).toEqual({ xp: 68, coins: 50 });
+  });
+
+  it("prioriza fallbackBalance fresco de currentMember sobre caché obsoleto cuando preferFallbackBalance es true", () => {
+    const queryClient = createQueryClient();
+    queryClient.setQueryData(memberBalanceQueryKey(HOUSEHOLD_ID, MEMBER_ID), {
+      xp: 10,
+      coins: 5,
+    });
+
+    const cleanTask = INITIAL_TASKS[1];
+    expect(cleanTask).toBeDefined();
+    if (!cleanTask) {
+      return;
+    }
+
+    const result = applyOptimisticCompleteTask(queryClient, {
+      householdId: HOUSEHOLD_ID,
+      memberId: MEMBER_ID,
+      task: cleanTask,
+      fallbackBalance: { xp: 100, coins: 80 },
+      preferFallbackBalance: true,
+    });
+
+    expect(result.nextBalance).toEqual({ xp: 120, coins: 100 });
   });
 });
