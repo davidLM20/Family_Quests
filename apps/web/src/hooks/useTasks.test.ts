@@ -3,15 +3,18 @@ import { describe, expect, it } from "vitest";
 import { createQueryClient } from "../lib/query-client.js";
 import {
   applyMemberBalanceDelta,
+  applyOptimisticAddTaskItem,
   applyOptimisticArchiveTask,
   applyOptimisticCompleteTask,
   applyOptimisticCreateTask,
+  applyOptimisticToggleTaskItem,
   applyOptimisticUpdateTask,
   type MemberBalance,
   memberBalanceQueryKey,
   pickLatestMemberBalance,
   reconcileCreatedTask,
   reconcileMemberBalance,
+  reconcileTask,
   rollbackMemberBalanceByDelta,
   rollbackTasksCache,
   tasksQueryKey,
@@ -288,5 +291,81 @@ describe("useTasks optimistic QueryClient helpers", () => {
       initialBalance,
     );
     expect(rolledBack).toEqual(initialBalance);
+  });
+
+  it("añade y marca ítems de misión compuesta optimistamente, revierte al fallar y retira la misión al cerrarse al 100%", () => {
+    const queryClient = createQueryClient();
+    const compoundId = "33333333-3333-4333-8333-333333333339";
+    const item1Id = "44444444-4444-4444-8444-444444444441";
+    const compoundTask: Task = {
+      id: compoundId,
+      householdId: HOUSEHOLD_ID,
+      title: "Hacer mercado",
+      category: "Compras",
+      type: "compound",
+      basePoints: 40,
+      status: "active",
+      createdAt: TIMESTAMP,
+      updatedAt: TIMESTAMP,
+      items: [
+        {
+          id: item1Id,
+          taskId: compoundId,
+          label: "Leche",
+          completedBy: null,
+          completedAt: null,
+          createdAt: TIMESTAMP,
+        },
+      ],
+    };
+    queryClient.setQueryData(tasksQueryKey(HOUSEHOLD_ID), [compoundTask]);
+
+    // Añadir ítem optimistamente y revertir
+    const addSnap = applyOptimisticAddTaskItem(
+      queryClient,
+      HOUSEHOLD_ID,
+      compoundId,
+      { label: "  Pan  " },
+      "temp-item-id",
+    );
+    const afterAdd = queryClient.getQueryData<Task[]>(
+      tasksQueryKey(HOUSEHOLD_ID),
+    );
+    expect(afterAdd?.[0]?.items?.map((i) => i.label)).toEqual(["Leche", "Pan"]);
+
+    rollbackTasksCache(queryClient, HOUSEHOLD_ID, addSnap.previousTasks);
+    expect(
+      queryClient.getQueryData<Task[]>(tasksQueryKey(HOUSEHOLD_ID))?.[0]?.items,
+    ).toHaveLength(1);
+
+    // Marcar ítem optimistamente y revertir
+    const toggleSnap = applyOptimisticToggleTaskItem(
+      queryClient,
+      HOUSEHOLD_ID,
+      compoundId,
+      item1Id,
+      true,
+      MEMBER_ID,
+    );
+    const afterToggle = queryClient.getQueryData<Task[]>(
+      tasksQueryKey(HOUSEHOLD_ID),
+    );
+    expect(afterToggle?.[0]?.items?.[0]?.completedBy).toBe(MEMBER_ID);
+    expect(afterToggle?.[0]?.items?.[0]?.completedAt).not.toBeNull();
+
+    rollbackTasksCache(queryClient, HOUSEHOLD_ID, toggleSnap.previousTasks);
+    expect(
+      queryClient.getQueryData<Task[]>(tasksQueryKey(HOUSEHOLD_ID))?.[0]
+        ?.items?.[0]?.completedBy,
+    ).toBeNull();
+
+    // Reconciliar cierre al 100% -> retira la misión de la lista activa
+    reconcileTask(queryClient, HOUSEHOLD_ID, {
+      ...compoundTask,
+      status: "completed",
+    });
+    expect(
+      queryClient.getQueryData<Task[]>(tasksQueryKey(HOUSEHOLD_ID)),
+    ).toEqual([]);
   });
 });

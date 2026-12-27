@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  addTaskItem,
   archiveTask,
   completeTask,
   createTask,
   listTasks,
+  toggleTaskItem,
   updateTask,
 } from "./tasks.js";
 
@@ -211,5 +213,168 @@ describe("tasks API client", () => {
     await expect(
       listTasks(BASE_URL, TOKEN, {}, invalidJsonFetch),
     ).rejects.toThrow();
+  });
+
+  it("createTask (compound + items), addTaskItem y toggleTaskItem validan contratos Zod", async () => {
+    const itemId = "66666666-6666-4666-8666-666666666666";
+    const item = {
+      id: itemId,
+      taskId: TASK_ID,
+      label: "Leche",
+      completedBy: null,
+      completedAt: null,
+      createdAt: TIMESTAMP,
+    };
+    const compoundTask = {
+      ...VALID_TASK,
+      title: "Hacer mercado",
+      category: "Compras" as const,
+      type: "compound" as const,
+      basePoints: 40,
+      items: [item],
+    };
+
+    const createFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ task: compoundTask }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const created = await createTask(
+      BASE_URL,
+      TOKEN,
+      {
+        title: "Hacer mercado",
+        category: "Compras",
+        basePoints: 40,
+        type: "compound",
+        items: [{ label: "  Leche  " }],
+      },
+      createFetch,
+    );
+    expect(createFetch).toHaveBeenCalledWith("http://localhost:3001/tasks", {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: "Hacer mercado",
+        category: "Compras",
+        basePoints: 40,
+        type: "compound",
+        items: [{ label: "Leche" }],
+      }),
+    });
+    expect(created.task.items).toEqual([item]);
+
+    const addPayload = {
+      task: compoundTask,
+      item,
+      progress: {
+        totalItems: 1,
+        completedItems: 0,
+        percentage: 0,
+        isCompleted: false,
+        itemBasePoints: 40,
+        contributorIds: [],
+        closureBonusTotal: 0,
+        bonusPerContributor: 0,
+        payouts: [],
+      },
+    };
+    const addFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify(addPayload), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const added = await addTaskItem(
+      BASE_URL,
+      TOKEN,
+      TASK_ID,
+      { label: "  Leche " },
+      addFetch,
+    );
+    expect(addFetch).toHaveBeenCalledWith(
+      `http://localhost:3001/tasks/${TASK_ID}/items`,
+      {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ label: "Leche" }),
+      },
+    );
+    expect(added).toEqual(addPayload);
+
+    const checkedItem = {
+      ...item,
+      completedBy: MEMBER_ID,
+      completedAt: TIMESTAMP,
+    };
+    const togglePayload = {
+      task: {
+        ...compoundTask,
+        status: "completed" as const,
+        items: [checkedItem],
+      },
+      item: checkedItem,
+      progress: {
+        totalItems: 1,
+        completedItems: 1,
+        percentage: 100,
+        isCompleted: true,
+        itemBasePoints: 40,
+        contributorIds: [MEMBER_ID],
+        closureBonusTotal: 10,
+        bonusPerContributor: 10,
+        payouts: [{ memberId: MEMBER_ID, bonusPoints: 10 }],
+      },
+      points: {
+        basePoints: 40,
+        appliedBonusRate: 0,
+        bonusApplied: false,
+        bonusPoints: 0,
+        pointsEarned: 40,
+        coinsEarned: 40,
+      },
+      member: {
+        ...VALID_COMPLETE_RESPONSE.member,
+        xp: 50,
+        coins: 50,
+      },
+    };
+    const toggleFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify(togglePayload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const toggled = await toggleTaskItem(
+      BASE_URL,
+      TOKEN,
+      TASK_ID,
+      itemId,
+      { completed: true },
+      toggleFetch,
+    );
+    expect(toggleFetch).toHaveBeenCalledWith(
+      `http://localhost:3001/tasks/${TASK_ID}/items/${itemId}`,
+      {
+        method: "PATCH",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: true }),
+      },
+    );
+    expect(toggled).toEqual(togglePayload);
   });
 });

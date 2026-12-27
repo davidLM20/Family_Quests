@@ -70,6 +70,27 @@ export const tasks = pgTable(
   ],
 );
 
+export const taskItems = pgTable(
+  "task_items",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    label: text("label").notNull(),
+    completedBy: uuid("completed_by").references(() => members.id, {
+      onDelete: "set null",
+    }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    // Guardia interna antifarming: evita acreditar puntos duplicados al desmarcar/remarcar un ítem.
+    rewardedAt: timestamp("rewarded_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [index("task_items_task_id_idx").on(table.taskId)],
+);
+
 export const taskLogs = pgTable(
   "task_logs",
   {
