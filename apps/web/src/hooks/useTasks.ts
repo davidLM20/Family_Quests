@@ -1,5 +1,6 @@
 import {
   type CompanionAffinity,
+  type CompanionSummary,
   type CreateTaskInput,
   calculateTaskPoints,
   createTaskInputSchema,
@@ -282,7 +283,9 @@ export interface UseTasksOptions {
   accessToken: string;
   householdId: string;
   currentMember: Member | null;
+  equippedCompanion?: CompanionSummary | null;
   companionAffinity?: CompanionAffinity | null;
+  fetchImpl?: typeof fetch;
   onBalanceChange?: (memberId: string, balance: MemberBalance) => void;
 }
 
@@ -291,7 +294,9 @@ export function useTasks({
   accessToken,
   householdId,
   currentMember,
+  equippedCompanion,
   companionAffinity = null,
+  fetchImpl = fetch,
   onBalanceChange,
 }: UseTasksOptions) {
   const queryClient = useQueryClient();
@@ -303,6 +308,14 @@ export function useTasks({
     memberId: string;
     balance: MemberBalance;
   } | null>(null);
+
+  const resolvedCompanion =
+    equippedCompanion !== undefined
+      ? equippedCompanion
+      : (currentMember?.companion ?? null);
+  const effectiveAffinity =
+    resolvedCompanion?.affinityCategory ?? companionAffinity ?? null;
+  const effectiveBonusRate = resolvedCompanion?.bonusRate;
 
   const memberId = currentMember?.id ?? null;
   const memberXp = currentMember?.xp ?? 0;
@@ -333,7 +346,7 @@ export function useTasks({
         apiUrl,
         accessToken,
         { status: "active" },
-        fetch,
+        fetchImpl,
         signal,
       );
       return response.tasks;
@@ -343,7 +356,7 @@ export function useTasks({
 
   const createTaskMutation = useMutation({
     mutationFn: (input: CreateTaskInput) =>
-      createTask(apiUrl, accessToken, input),
+      createTask(apiUrl, accessToken, input, fetchImpl),
     onMutate: async (input) => {
       await queryClient.cancelQueries({
         queryKey: tasksQueryKey(householdId),
@@ -395,7 +408,7 @@ export function useTasks({
     }: {
       taskId: string;
       input: UpdateTaskInput;
-    }) => updateTask(apiUrl, accessToken, taskId, input),
+    }) => updateTask(apiUrl, accessToken, taskId, input, fetchImpl),
     onMutate: async ({ taskId, input }) => {
       await queryClient.cancelQueries({
         queryKey: tasksQueryKey(householdId),
@@ -418,7 +431,8 @@ export function useTasks({
   });
 
   const archiveTaskMutation = useMutation({
-    mutationFn: (taskId: string) => archiveTask(apiUrl, accessToken, taskId),
+    mutationFn: (taskId: string) =>
+      archiveTask(apiUrl, accessToken, taskId, fetchImpl),
     onMutate: async (taskId) => {
       await queryClient.cancelQueries({
         queryKey: tasksQueryKey(householdId),
@@ -438,7 +452,8 @@ export function useTasks({
   });
 
   const completeTaskMutation = useMutation({
-    mutationFn: (task: Task) => completeTask(apiUrl, accessToken, task.id),
+    mutationFn: (task: Task) =>
+      completeTask(apiUrl, accessToken, task.id, fetchImpl),
     onMutate: async (task) => {
       if (!currentMember) {
         return undefined;
@@ -455,7 +470,8 @@ export function useTasks({
         householdId,
         memberId: currentMember.id,
         task,
-        companionAffinity,
+        companionAffinity: effectiveAffinity,
+        bonusRate: effectiveBonusRate,
         fallbackBalance,
         preferFallbackBalance: isFirstInFlight,
       });

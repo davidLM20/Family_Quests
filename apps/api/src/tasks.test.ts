@@ -318,7 +318,16 @@ describe("Tasks API (/tasks/*)", () => {
     expect(noCompanionBody.taskLog.coinsEarned).toBe(15);
     expect(noCompanionBody.member.xp).toBe(15);
     expect(noCompanionBody.member.coins).toBe(15);
+    expect(noCompanionBody.member.companion).toBeNull();
     expect(noCompanionBody.task.status).toBe("active");
+
+    const expectedCompanion = {
+      id: COMPANION_COCINA_ID,
+      slug: "chef-fox",
+      name: "Zorro Chef",
+      affinityCategory: "Cocina",
+      bonusRate: 0.2,
+    };
 
     // Usuario A2 con compañero Cocina -> +20% bono sobre Cocina (15 * 1.2 = 18)
     const matchingRes = await testApp.request(
@@ -342,6 +351,7 @@ describe("Tasks API (/tasks/*)", () => {
     });
     expect(matchingBody.member.xp).toBe(28); // 10 inicial + 18
     expect(matchingBody.member.coins).toBe(23); // 5 inicial + 18
+    expect(matchingBody.member.companion).toEqual(expectedCompanion);
 
     // Usuario A2 con compañero Cocina -> 0% bono sobre Limpieza
     const mismatchRes = await testApp.request(
@@ -359,6 +369,7 @@ describe("Tasks API (/tasks/*)", () => {
     expect(mismatchBody.points.pointsEarned).toBe(15);
     expect(mismatchBody.member.xp).toBe(43); // 28 + 15
     expect(mismatchBody.member.coins).toBe(38); // 23 + 15
+    expect(mismatchBody.member.companion).toEqual(expectedCompanion);
 
     // Usuario A2 con compañero Cocina -> 0% bono sobre Otros
     const otrosRes = await testApp.request(`/tasks/${otrosTask.id}/complete`, {
@@ -371,6 +382,7 @@ describe("Tasks API (/tasks/*)", () => {
     expect(otrosBody.points.pointsEarned).toBe(10);
     expect(otrosBody.member.xp).toBe(53); // 43 + 10
     expect(otrosBody.member.coins).toBe(48); // 38 + 10
+    expect(otrosBody.member.companion).toEqual(expectedCompanion);
   });
 
   it("devuelve 409 al completar tarea archivada o compound y 400 en UUID o payload inválido", async () => {
