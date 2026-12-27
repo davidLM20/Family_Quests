@@ -915,11 +915,19 @@ describe("Tasks API (/tasks/*)", () => {
         body: JSON.stringify({ type: "simple" }),
       },
     );
+    const archiveAfterClose = await testApp.request(
+      `/tasks/${createdTask.id}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: "Bearer token-a1" },
+      },
+    );
     expect(addAfterClose.status).toBe(409);
     expect(toggleAfterClose.status).toBe(409);
     expect(reopenViaPatch.status).toBe(409);
     expect(changeTypeViaPatch.status).toBe(409);
-    // El saldo y los logs no cambian tras intentar reabrirla
+    expect(archiveAfterClose.status).toBe(409);
+    // El saldo y los logs no cambian tras intentar reabrirla o archivarla
     expect(taskRepo.getMemberById(MEMBER_A1_ID)?.xp).toBe(25);
     expect(taskRepo.getMemberById(MEMBER_A2_ID)?.xp).toBe(47);
     expect(taskRepo.listTaskLogs(createdTask.id)).toHaveLength(5);

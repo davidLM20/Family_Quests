@@ -431,6 +431,28 @@ export function createDrizzleTaskRepository(
       return db.transaction(async (tx) => {
         const member = await getMemberOrThrow(tx, userId);
 
+        const [existing] = await tx
+          .select()
+          .from(tasks)
+          .where(
+            and(
+              eq(tasks.id, taskId),
+              eq(tasks.householdId, member.householdId),
+            ),
+          )
+          .limit(1)
+          .for("update");
+
+        if (!existing) {
+          throw new TaskNotFoundError();
+        }
+
+        if (existing.status === "completed") {
+          throw new TaskNotCompletableError(
+            "Completed tasks cannot be archived",
+          );
+        }
+
         const [archived] = await tx
           .update(tasks)
           .set({
@@ -972,6 +994,9 @@ export function createInMemoryTaskRepository(): InMemoryTaskRepository {
       const existing = taskStore.get(taskId);
       if (!existing || existing.householdId !== member.householdId) {
         throw new TaskNotFoundError();
+      }
+      if (existing.status === "completed") {
+        throw new TaskNotCompletableError("Completed tasks cannot be archived");
       }
 
       const archived: Task = {
