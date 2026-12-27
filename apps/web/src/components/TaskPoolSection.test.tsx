@@ -669,7 +669,133 @@ describe("TaskPoolSection", () => {
 
     // Accesibilidad y diseño
     expect(container.querySelector("button button")).toBeNull();
+    expect(container.querySelector("button div")).toBeNull();
+    expect(container.querySelector('button [role="progressbar"]')).toBeNull();
     expect(container.innerHTML).not.toContain("shadow-lg");
     expect(container.innerHTML).not.toContain("shadow-xl");
+  });
+
+  it("deshabilita el ítem recién añadido mientras POST /tasks/:id/items está en vuelo y no envía PATCH con UUID temporal", async () => {
+    const compoundId = "77777777-7777-4777-8777-777777777772";
+    const existingItemId = "88888888-8888-4888-8888-888888888891";
+    const createdItemId = "88888888-8888-4888-8888-888888888892";
+    const initialCompoundTask: Task = {
+      id: compoundId,
+      householdId: HOUSEHOLD_ID,
+      title: "Lista rápida",
+      category: "Compras",
+      type: "compound",
+      basePoints: 20,
+      status: "active",
+      createdAt: TIMESTAMP,
+      updatedAt: TIMESTAMP,
+      items: [
+        {
+          id: existingItemId,
+          taskId: compoundId,
+          label: "Agua",
+          completedBy: null,
+          completedAt: null,
+          createdAt: TIMESTAMP,
+        },
+      ],
+    };
+
+    let serverTasks: Task[] = [initialCompoundTask];
+    let resolveAddItem: ((res: Response) => void) | null = null;
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/tasks?") && method === "GET") {
+        return jsonResponse({ tasks: serverTasks });
+      }
+      if (url.endsWith(`/tasks/${compoundId}/items`) && method === "POST") {
+        return new Promise<Response>((resolve) => {
+          resolveAddItem = resolve;
+        });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    const queryClient = createQueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TaskPoolSection
+          apiUrl="https://api.example.test"
+          accessToken="token-123"
+          householdId={HOUSEHOLD_ID}
+          currentMember={CURRENT_MEMBER}
+          members={[CURRENT_MEMBER]}
+          onBalanceChange={vi.fn()}
+          fetchImpl={fetchMock}
+        />
+      </QueryClientProvider>,
+    );
+
+    const header = await screen.findByRole("button", {
+      name: /^Lista rápida/i,
+    });
+    fireEvent.click(header);
+
+    fireEvent.change(screen.getByLabelText("Nuevo ítem para Lista rápida"), {
+      target: { value: "Café" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "+ Añadir" }));
+
+    const optimisticItemBtn = await screen.findByRole("button", {
+      name: /Café/i,
+    });
+    expect((optimisticItemBtn as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(optimisticItemBtn);
+
+    // Nunca debe disparar PATCH con UUID temporal mientras POST está pendiente
+    expect(
+      fetchMock.mock.calls.some(
+        ([callUrl, callInit]) =>
+          String(callUrl).includes(`/tasks/${compoundId}/items/`) &&
+          callInit?.method === "PATCH",
+      ),
+    ).toBe(false);
+
+    // Resolver POST /tasks/:id/items y verificar que el ítem queda habilitado
+    const createdItem = {
+      id: createdItemId,
+      taskId: compoundId,
+      label: "Café",
+      completedBy: null,
+      completedAt: null,
+      createdAt: TIMESTAMP,
+    };
+    const updatedTask: Task = {
+      ...initialCompoundTask,
+      items: [...(initialCompoundTask.items ?? []), createdItem],
+    };
+    serverTasks = [updatedTask];
+    const resolver = resolveAddItem as ((res: Response) => void) | null;
+    resolver?.(
+      jsonResponse(
+        {
+          task: updatedTask,
+          item: createdItem,
+          progress: {
+            totalItems: 2,
+            completedItems: 0,
+            percentage: 0,
+            isCompleted: false,
+            itemBasePoints: 10,
+            contributorIds: [],
+            closureBonusTotal: 0,
+            bonusPerContributor: 0,
+            payouts: [],
+          },
+        },
+        201,
+      ),
+    );
+
+    await waitFor(() => {
+      const reconciledBtn = screen.getByRole("button", { name: /Café/i });
+      expect((reconciledBtn as HTMLButtonElement).disabled).toBe(false);
+    });
   });
 });

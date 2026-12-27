@@ -196,8 +196,10 @@ function mapMember(
 export function createDrizzleTaskRepository(
   getDbInstance: () => Database,
 ): TaskRepository {
-  const getMemberOrThrow = async (db: Database, userId: string) => {
-    const [member] = await db
+  type DbExecutor = Pick<Database, "select">;
+
+  const getMemberOrThrow = async (executor: DbExecutor, userId: string) => {
+    const [member] = await executor
       .select()
       .from(members)
       .where(eq(members.userId, userId))
@@ -208,6 +210,33 @@ export function createDrizzleTaskRepository(
     }
 
     return member;
+  };
+
+  const loadCompanionSummary = async (
+    executor: DbExecutor,
+    companionId: string | null,
+  ): Promise<CompanionSummary | null> => {
+    if (!companionId) {
+      return null;
+    }
+    const [companion] = await executor
+      .select()
+      .from(companions)
+      .where(eq(companions.id, companionId))
+      .limit(1);
+    return companion ? mapCompanionSummary(companion) : null;
+  };
+
+  const loadTaskItems = async (
+    executor: DbExecutor,
+    taskId: string,
+  ): Promise<TaskItem[]> => {
+    const rows = await executor
+      .select()
+      .from(taskItems)
+      .where(eq(taskItems.taskId, taskId))
+      .orderBy(asc(taskItems.createdAt), asc(taskItems.id));
+    return rows.map(mapTaskItem);
   };
 
   return {
@@ -260,15 +289,7 @@ export function createDrizzleTaskRepository(
 
       if (input.type === "compound") {
         return db.transaction(async (tx) => {
-          const [member] = await tx
-            .select()
-            .from(members)
-            .where(eq(members.userId, userId))
-            .limit(1);
-
-          if (!member) {
-            throw new HouseholdMembershipRequiredError();
-          }
+          const member = await getMemberOrThrow(tx, userId);
 
           const [created] = await tx
             .insert(tasks)
@@ -330,77 +351,118 @@ export function createDrizzleTaskRepository(
 
     async updateForUser(userId, taskId, input) {
       const db = getDbInstance();
-      const member = await getMemberOrThrow(db, userId);
 
-      const updates: Partial<typeof tasks.$inferInsert> = {
-        updatedAt: new Date(),
-      };
-      if (input.title !== undefined) {
-        updates.title = input.title;
-      }
-      if (input.category !== undefined) {
-        updates.category = input.category;
-      }
-      if (input.basePoints !== undefined) {
-        updates.basePoints = input.basePoints;
-      }
-      if (input.type !== undefined) {
-        updates.type = input.type;
-      }
-      if (input.status !== undefined) {
-        updates.status = input.status;
-      }
+      return db.transaction(async (tx) => {
+        const member = await getMemberOrThrow(tx, userId);
 
-      const [updated] = await db
-        .update(tasks)
-        .set(updates)
-        .where(
-          and(eq(tasks.id, taskId), eq(tasks.householdId, member.householdId)),
-        )
-        .returning();
+        const [existing] = await tx
+          .select()
+          .from(tasks)
+          .where(
+            and(
+              eq(tasks.id, taskId),
+              eq(tasks.householdId, member.householdId),
+            ),
+          )
+          .limit(1)
+          .for("update");
 
-      if (!updated) {
-        throw new TaskNotFoundError();
-      }
+        if (!existing) {
+          throw new TaskNotFoundError();
+        }
 
-      return mapTask(updated);
+        // Impide reabrir misiones completadas (antifarming de bono de cierre) o mutar type.
+        if (
+          existing.status === "completed" &&
+          input.status !== undefined &&
+          input.status !== "completed"
+        ) {
+          throw new TaskNotCompletableError(
+            "Completed tasks cannot be reopened or have their status changed",
+          );
+        }
+        if (input.type !== undefined && input.type !== existing.type) {
+          throw new TaskNotCompletableError("Task type cannot be changed");
+        }
+
+        const updates: Partial<typeof tasks.$inferInsert> = {
+          updatedAt: new Date(),
+        };
+        if (input.title !== undefined) {
+          updates.title = input.title;
+        }
+        if (input.category !== undefined) {
+          updates.category = input.category;
+        }
+        if (input.basePoints !== undefined) {
+          updates.basePoints = input.basePoints;
+        }
+        if (input.status !== undefined) {
+          updates.status = input.status;
+        }
+
+        const [updated] = await tx
+          .update(tasks)
+          .set(updates)
+          .where(
+            and(
+              eq(tasks.id, taskId),
+              eq(tasks.householdId, member.householdId),
+            ),
+          )
+          .returning();
+
+        if (!updated) {
+          throw new TaskNotFoundError();
+        }
+
+        if (updated.type === "compound") {
+          const items = await loadTaskItems(tx, updated.id);
+          return mapTask(updated, items);
+        }
+
+        return mapTask(updated);
+      });
     },
 
     async archiveForUser(userId, taskId) {
       const db = getDbInstance();
-      const member = await getMemberOrThrow(db, userId);
 
-      const [archived] = await db
-        .update(tasks)
-        .set({
-          status: "archived",
-          updatedAt: new Date(),
-        })
-        .where(
-          and(eq(tasks.id, taskId), eq(tasks.householdId, member.householdId)),
-        )
-        .returning();
+      return db.transaction(async (tx) => {
+        const member = await getMemberOrThrow(tx, userId);
 
-      if (!archived) {
-        throw new TaskNotFoundError();
-      }
+        const [archived] = await tx
+          .update(tasks)
+          .set({
+            status: "archived",
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(tasks.id, taskId),
+              eq(tasks.householdId, member.householdId),
+            ),
+          )
+          .returning();
 
-      return mapTask(archived);
+        if (!archived) {
+          throw new TaskNotFoundError();
+        }
+
+        if (archived.type === "compound") {
+          const items = await loadTaskItems(tx, archived.id);
+          return mapTask(archived, items);
+        }
+
+        return mapTask(archived);
+      });
     },
 
     async completeForUser(userId, taskId) {
       const db = getDbInstance();
 
       return db.transaction(async (tx) => {
-        const [member] = await tx
-          .select()
-          .from(members)
-          .where(eq(members.userId, userId))
-          .limit(1);
-
-        if (!member) {
-          throw new HouseholdMembershipRequiredError();
-        }
+        const member = await getMemberOrThrow(tx, userId);
 
         // FOR SHARE evita que un PATCH/DELETE concurrente archive o cambie a compound entre el SELECT y el INSERT.
         const [taskRow] = await tx
@@ -431,18 +493,10 @@ export function createDrizzleTaskRepository(
           );
         }
 
-        let companionSummary: CompanionSummary | null = null;
-        if (member.companionId) {
-          const [companion] = await tx
-            .select()
-            .from(companions)
-            .where(eq(companions.id, member.companionId))
-            .limit(1);
-
-          if (companion) {
-            companionSummary = mapCompanionSummary(companion);
-          }
-        }
+        const companionSummary = await loadCompanionSummary(
+          tx,
+          member.companionId,
+        );
 
         const points = calculateTaskPoints({
           basePoints: task.basePoints,
@@ -492,15 +546,7 @@ export function createDrizzleTaskRepository(
       const db = getDbInstance();
 
       return db.transaction(async (tx) => {
-        const [member] = await tx
-          .select()
-          .from(members)
-          .where(eq(members.userId, userId))
-          .limit(1);
-
-        if (!member) {
-          throw new HouseholdMembershipRequiredError();
-        }
+        const member = await getMemberOrThrow(tx, userId);
 
         const [taskRow] = await tx
           .select()
@@ -524,11 +570,21 @@ export function createDrizzleTaskRepository(
           );
         }
 
+        const existingItems = await loadTaskItems(tx, taskRow.id);
+        const nextCreatedAtMs =
+          existingItems.length > 0
+            ? Math.max(
+                Date.now(),
+                ...existingItems.map((i) => Date.parse(i.createdAt) + 1),
+              )
+            : Date.now();
+
         const [createdItemRow] = await tx
           .insert(taskItems)
           .values({
             taskId: taskRow.id,
             label: input.label,
+            createdAt: new Date(nextCreatedAtMs),
           })
           .returning();
 
@@ -536,13 +592,8 @@ export function createDrizzleTaskRepository(
           throw new Error("Failed to create task item");
         }
 
-        const itemRows = await tx
-          .select()
-          .from(taskItems)
-          .where(eq(taskItems.taskId, taskRow.id))
-          .orderBy(asc(taskItems.createdAt), asc(taskItems.id));
-
-        const items = itemRows.map(mapTaskItem);
+        const createdItem = mapTaskItem(createdItemRow);
+        const items = sortTaskItems([...existingItems, createdItem]);
         const progress = calculateCompoundMissionProgress({
           basePoints: taskRow.basePoints,
           items,
@@ -550,7 +601,7 @@ export function createDrizzleTaskRepository(
 
         return {
           task: mapTask(taskRow, items),
-          item: mapTaskItem(createdItemRow),
+          item: createdItem,
           progress,
         };
       });
@@ -560,15 +611,7 @@ export function createDrizzleTaskRepository(
       const db = getDbInstance();
 
       return db.transaction(async (tx) => {
-        const [member] = await tx
-          .select()
-          .from(members)
-          .where(eq(members.userId, userId))
-          .limit(1);
-
-        if (!member) {
-          throw new HouseholdMembershipRequiredError();
-        }
+        const member = await getMemberOrThrow(tx, userId);
 
         const [taskRow] = await tx
           .select()
@@ -603,18 +646,10 @@ export function createDrizzleTaskRepository(
           throw new TaskItemNotFoundError();
         }
 
-        let companionSummary: CompanionSummary | null = null;
-        if (member.companionId) {
-          const [companion] = await tx
-            .select()
-            .from(companions)
-            .where(eq(companions.id, member.companionId))
-            .limit(1);
-
-          if (companion) {
-            companionSummary = mapCompanionSummary(companion);
-          }
-        }
+        const companionSummary = await loadCompanionSummary(
+          tx,
+          member.companionId,
+        );
 
         const alreadyCompleted = targetRow.completedBy !== null;
         if (input.completed === alreadyCompleted) {
@@ -741,7 +776,11 @@ export function createDrizzleTaskRepository(
           }
           latestTaskRow = completedTaskRow;
 
-          for (const payout of progress.payouts) {
+          // Ordenar por memberId garantiza orden determinista de locks en PostgreSQL y evita deadlocks.
+          const sortedPayouts = [...progress.payouts].sort((a, b) =>
+            a.memberId.localeCompare(b.memberId),
+          );
+          for (const payout of sortedPayouts) {
             if (payout.bonusPoints <= 0) {
               continue;
             }
@@ -903,13 +942,24 @@ export function createInMemoryTaskRepository(): InMemoryTaskRepository {
       if (!existing || existing.householdId !== member.householdId) {
         throw new TaskNotFoundError();
       }
+      if (
+        existing.status === "completed" &&
+        input.status !== undefined &&
+        input.status !== "completed"
+      ) {
+        throw new TaskNotCompletableError(
+          "Completed tasks cannot be reopened or have their status changed",
+        );
+      }
+      if (input.type !== undefined && input.type !== existing.type) {
+        throw new TaskNotCompletableError("Task type cannot be changed");
+      }
 
       const updated: Task = {
         ...existing,
         title: input.title ?? existing.title,
         category: input.category ?? existing.category,
         basePoints: input.basePoints ?? existing.basePoints,
-        type: input.type ?? existing.type,
         status: input.status ?? existing.status,
         updatedAt: new Date().toISOString(),
       };

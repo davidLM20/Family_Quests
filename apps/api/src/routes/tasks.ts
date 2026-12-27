@@ -104,6 +104,9 @@ export function createTaskRoutes(taskRepo: TaskRepository) {
       if (error instanceof TaskNotFoundError) {
         return c.json({ error: error.message }, 404);
       }
+      if (error instanceof TaskNotCompletableError) {
+        return c.json({ error: error.message }, 409);
+      }
       throw error;
     }
   });

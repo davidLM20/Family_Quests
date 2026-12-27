@@ -402,6 +402,9 @@ export function useTasks({
   const [pendingTaskIds, setPendingTaskIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [pendingItemIds, setPendingItemIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const inFlightCompletesRef = useRef(0);
   const latestConfirmedRef = useRef<{
     memberId: string;
@@ -663,11 +666,18 @@ export function useTasks({
       await queryClient.cancelQueries({
         queryKey: tasksQueryKey(householdId),
       });
+      const tempItemId = crypto.randomUUID();
+      setPendingItemIds((prev) => {
+        const next = new Set(prev);
+        next.add(tempItemId);
+        return next;
+      });
       return applyOptimisticAddTaskItem(
         queryClient,
         householdId,
         taskId,
         input,
+        tempItemId,
       );
     },
     onError: (_error, _variables, context) => {
@@ -678,7 +688,17 @@ export function useTasks({
     onSuccess: (response) => {
       reconcileTask(queryClient, householdId, response.task);
     },
-    onSettled: () => {
+    onSettled: (_data, _error, _variables, context) => {
+      if (context) {
+        setPendingItemIds((prev) => {
+          if (!prev.has(context.optimisticItem.id)) {
+            return prev;
+          }
+          const next = new Set(prev);
+          next.delete(context.optimisticItem.id);
+          return next;
+        });
+      }
       void queryClient.invalidateQueries({
         queryKey: tasksQueryKey(householdId),
       });
@@ -724,12 +744,53 @@ export function useTasks({
     onSuccess: (response) => {
       reconcileTask(queryClient, householdId, response.task);
 
-      const reconciledActor = reconcileMemberBalance(
-        queryClient,
-        householdId,
-        response.member,
+      const serverBalance: MemberBalance = {
+        xp: response.member.xp,
+        coins: response.member.coins,
+      };
+      const currentLatest =
+        latestConfirmedRef.current?.memberId === response.member.id
+          ? latestConfirmedRef.current.balance
+          : null;
+      const pickedLatest = pickLatestMemberBalance(
+        currentLatest,
+        serverBalance,
       );
-      onBalanceChange?.(response.member.id, reconciledActor);
+
+      // Si hay completados de tareas simples en vuelo, evita sobrescribir el saldo optimista con una respuesta anterior.
+      if (inFlightCompletesRef.current > 0) {
+        latestConfirmedRef.current = {
+          memberId: response.member.id,
+          balance: pickedLatest,
+        };
+        const actorBonus = response.progress.isCompleted
+          ? (response.progress.payouts.find(
+              (p) => p.memberId === response.member.id,
+            )?.bonusPoints ?? 0)
+          : 0;
+        const deltaPoints = (response.points?.pointsEarned ?? 0) + actorBonus;
+        if (deltaPoints > 0) {
+          const adjusted = applyMemberBalanceDelta(
+            queryClient,
+            householdId,
+            response.member.id,
+            { xp: pointsToXp(deltaPoints), coins: deltaPoints },
+            serverBalance,
+          );
+          onBalanceChange?.(response.member.id, adjusted);
+        }
+      } else {
+        const reconciledActor = reconcileMemberBalance(
+          queryClient,
+          householdId,
+          {
+            id: response.member.id,
+            xp: pickedLatest.xp,
+            coins: pickedLatest.coins,
+          },
+        );
+        onBalanceChange?.(response.member.id, reconciledActor);
+      }
 
       if (response.progress.isCompleted) {
         for (const payout of response.progress.payouts) {
@@ -740,19 +801,22 @@ export function useTasks({
             continue;
           }
           const contributor = members.find((m) => m.id === payout.memberId);
-          const fallbackBalance = contributor
-            ? { xp: contributor.xp, coins: contributor.coins }
-            : undefined;
-          const updatedContributor = applyMemberBalanceDelta(
-            queryClient,
-            householdId,
-            payout.memberId,
-            {
-              xp: pointsToXp(payout.bonusPoints),
-              coins: payout.bonusPoints,
-            },
-            fallbackBalance,
-          );
+          // Prioriza el saldo fresco de `members` para evitar arrastrar un caché obsoleto de otro contribuidor.
+          const updatedContributor = contributor
+            ? reconcileMemberBalance(queryClient, householdId, {
+                id: payout.memberId,
+                xp: contributor.xp + pointsToXp(payout.bonusPoints),
+                coins: contributor.coins + payout.bonusPoints,
+              })
+            : applyMemberBalanceDelta(
+                queryClient,
+                householdId,
+                payout.memberId,
+                {
+                  xp: pointsToXp(payout.bonusPoints),
+                  coins: payout.bonusPoints,
+                },
+              );
           onBalanceChange?.(payout.memberId, updatedContributor);
         }
       }
@@ -767,6 +831,7 @@ export function useTasks({
   return {
     tasksQuery,
     pendingTaskIds,
+    pendingItemIds,
     createTaskMutation,
     updateTaskMutation,
     archiveTaskMutation,

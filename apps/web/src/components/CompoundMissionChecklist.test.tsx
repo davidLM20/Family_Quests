@@ -126,9 +126,31 @@ describe("CompoundMissionChecklist", () => {
     fireEvent.click(screen.getByRole("button", { name: "+ Añadir" }));
     expect(onAddItem).toHaveBeenCalledWith(TASK_ID, "Pan integral");
 
-    // Accesibilidad y diseño: sin botones anidados ni shadow-lg/shadow-xl
+    // Accesibilidad y diseño: sin botones anidados, sin div/progressbar dentro de button y sin shadow-lg/shadow-xl
     expect(container.querySelector("button button")).toBeNull();
+    expect(container.querySelector("button div")).toBeNull();
+    expect(container.querySelector('button [role="progressbar"]')).toBeNull();
     expect(container.innerHTML).not.toContain("shadow-lg");
     expect(container.innerHTML).not.toContain("shadow-xl");
+  });
+
+  it("deshabilita ítems pendientes en pendingItemIds para evitar toggles con UUID temporal", () => {
+    const onToggleItem = vi.fn();
+
+    render(
+      <CompoundMissionChecklist
+        task={COMPOUND_TASK}
+        members={MEMBERS}
+        defaultExpanded
+        pendingItemIds={new Set([ITEM_2_ID])}
+        onAddItem={vi.fn()}
+        onToggleItem={onToggleItem}
+      />,
+    );
+
+    const pendingBtn = screen.getByRole("button", { name: /Huevos/i });
+    expect((pendingBtn as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(pendingBtn);
+    expect(onToggleItem).not.toHaveBeenCalled();
   });
 });

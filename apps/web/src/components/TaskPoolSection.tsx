@@ -18,6 +18,7 @@ import { type MemberBalance, useTasks } from "../hooks/useTasks.js";
 import {
   buildCompletionFeedback,
   buildCompoundItemFeedback,
+  CATEGORY_BADGE_CLASSES,
   type CompletionFeedbackModel,
   countTasksByCategory,
   filterTasksByCategory,
@@ -27,13 +28,6 @@ import {
 import { CategoryFilterBar } from "./CategoryFilterBar.js";
 import { CompletionFeedbackToast } from "./CompletionFeedbackToast.js";
 import { CompoundMissionChecklist } from "./CompoundMissionChecklist.js";
-
-const CATEGORY_BADGE_CLASSES: Record<TaskCategory, string> = {
-  Cocina: "bg-orange-100 text-orange-800",
-  Limpieza: "bg-sky-100 text-sky-800",
-  Compras: "bg-emerald-100 text-emerald-800",
-  Otros: "bg-slate-100 text-slate-700",
-};
 
 const FEEDBACK_DURATION_MS = 2500;
 
@@ -77,6 +71,7 @@ export function TaskPoolSection({
   const {
     tasksQuery,
     pendingTaskIds,
+    pendingItemIds,
     createTaskMutation,
     updateTaskMutation,
     archiveTaskMutation,
@@ -371,7 +366,7 @@ export function TaskPoolSection({
     item: TaskItem,
     completed: boolean,
   ) => {
-    if (pendingTaskIds.has(task.id)) {
+    if (pendingTaskIds.has(task.id) || pendingItemIds.has(item.id)) {
       return;
     }
     setFormError(null);
@@ -764,6 +759,7 @@ export function TaskPoolSection({
                         disabled={isPendingCreate}
                         isAddingItem={addTaskItemMutation.isPending}
                         isTogglingItem={toggleTaskItemMutation.isPending}
+                        pendingItemIds={pendingItemIds}
                         onAddItem={handleAddCompoundItem}
                         onToggleItem={handleToggleCompoundItem}
                       />

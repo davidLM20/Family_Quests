@@ -873,7 +873,7 @@ describe("Tasks API (/tasks/*)", () => {
         .map((l) => l.pointsEarned),
     ).toEqual([16, 16, 5]);
 
-    // Una vez completada, rechaza 409 nuevas modificaciones o altas
+    // Una vez completada, rechaza 409 nuevas modificaciones, altas o reapertura vía PATCH /tasks/:id
     const addAfterClose = await testApp.request(
       `/tasks/${createdTask.id}/items`,
       {
@@ -896,8 +896,33 @@ describe("Tasks API (/tasks/*)", () => {
         body: JSON.stringify({ completed: false }),
       },
     );
+    const reopenViaPatch = await testApp.request(`/tasks/${createdTask.id}`, {
+      method: "PATCH",
+      headers: {
+        Authorization: "Bearer token-a1",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ status: "active" }),
+    });
+    const changeTypeViaPatch = await testApp.request(
+      `/tasks/${createdTask.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ type: "simple" }),
+      },
+    );
     expect(addAfterClose.status).toBe(409);
     expect(toggleAfterClose.status).toBe(409);
+    expect(reopenViaPatch.status).toBe(409);
+    expect(changeTypeViaPatch.status).toBe(409);
+    // El saldo y los logs no cambian tras intentar reabrirla
+    expect(taskRepo.getMemberById(MEMBER_A1_ID)?.xp).toBe(25);
+    expect(taskRepo.getMemberById(MEMBER_A2_ID)?.xp).toBe(47);
+    expect(taskRepo.listTaskLogs(createdTask.id)).toHaveLength(5);
   });
 
   it("evita farming al desmarcar/remarcar un ítem ya recompensado y rechaza 409 en tareas simple o archivadas", async () => {
