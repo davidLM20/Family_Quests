@@ -136,6 +136,7 @@ export function HouseholdView({
         accessToken={accessToken}
         householdId={detail.household.id}
         currentMember={currentMember}
+        members={detail.members}
         onBalanceChange={onBalanceChange}
         fetchImpl={fetchImpl}
       />

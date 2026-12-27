@@ -2,11 +2,14 @@ import {
   type CompanionAffinity,
   type CompanionSummary,
   type CreateTaskInput,
+  type CreateTaskItemInput,
   calculateTaskPoints,
   createTaskInputSchema,
+  createTaskItemInputSchema,
   type Member,
   pointsToXp,
   type Task,
+  type TaskItem,
   type TaskPointsResult,
   type UpdateTaskInput,
 } from "@family-quests/shared";
@@ -18,10 +21,12 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
+  addTaskItem,
   archiveTask,
   completeTask,
   createTask,
   listTasks,
+  toggleTaskItem,
   updateTask,
 } from "../api/tasks.js";
 
@@ -59,6 +64,18 @@ export function applyOptimisticCreateTask(
     status: "active",
     createdAt: now,
     updatedAt: now,
+    ...(parsed.type === "compound"
+      ? {
+          items: (parsed.items ?? []).map((item) => ({
+            id: crypto.randomUUID(),
+            taskId: tempId,
+            label: item.label,
+            completedBy: null,
+            completedAt: null,
+            createdAt: now,
+          })),
+        }
+      : {}),
   };
 
   queryClient.setQueryData<Task[]>(queryKey, [
@@ -117,7 +134,7 @@ export function applyOptimisticUpdateTask(
   return { previousTasks };
 }
 
-export function reconcileUpdatedTask(
+export function reconcileTask(
   queryClient: QueryClient,
   householdId: string,
   updatedTask: Task,
@@ -131,6 +148,86 @@ export function reconcileUpdatedTask(
       task.id === updatedTask.id ? updatedTask : task,
     );
   });
+}
+
+export const reconcileUpdatedTask = reconcileTask;
+
+export function applyOptimisticAddTaskItem(
+  queryClient: QueryClient,
+  householdId: string,
+  taskId: string,
+  input: CreateTaskItemInput,
+  tempItemId: string = crypto.randomUUID(),
+): { previousTasks: Task[] | undefined; optimisticItem: TaskItem } {
+  const parsed = createTaskItemInputSchema.parse(input);
+  const queryKey = tasksQueryKey(householdId);
+  const previousTasks = queryClient.getQueryData<Task[]>(queryKey);
+  const now = new Date().toISOString();
+
+  const optimisticItem: TaskItem = {
+    id: tempItemId,
+    taskId,
+    label: parsed.label,
+    completedBy: null,
+    completedAt: null,
+    createdAt: now,
+  };
+
+  if (previousTasks) {
+    queryClient.setQueryData<Task[]>(
+      queryKey,
+      previousTasks.map((task) =>
+        task.id === taskId
+          ? {
+              ...task,
+              items: [...(task.items ?? []), optimisticItem],
+              updatedAt: now,
+            }
+          : task,
+      ),
+    );
+  }
+
+  return { previousTasks, optimisticItem };
+}
+
+export function applyOptimisticToggleTaskItem(
+  queryClient: QueryClient,
+  householdId: string,
+  taskId: string,
+  itemId: string,
+  completed: boolean,
+  memberId: string | null,
+): { previousTasks: Task[] | undefined } {
+  const queryKey = tasksQueryKey(householdId);
+  const previousTasks = queryClient.getQueryData<Task[]>(queryKey);
+  const now = new Date().toISOString();
+
+  if (previousTasks) {
+    queryClient.setQueryData<Task[]>(
+      queryKey,
+      previousTasks.map((task) => {
+        if (task.id !== taskId) {
+          return task;
+        }
+        return {
+          ...task,
+          items: (task.items ?? []).map((item) =>
+            item.id === itemId
+              ? {
+                  ...item,
+                  completedBy: completed ? memberId : null,
+                  completedAt: completed ? now : null,
+                }
+              : item,
+          ),
+          updatedAt: now,
+        };
+      }),
+    );
+  }
+
+  return { previousTasks };
 }
 
 export function applyOptimisticArchiveTask(
@@ -283,6 +380,7 @@ export interface UseTasksOptions {
   accessToken: string;
   householdId: string;
   currentMember: Member | null;
+  members?: ReadonlyArray<Member>;
   equippedCompanion?: CompanionSummary | null;
   companionAffinity?: CompanionAffinity | null;
   fetchImpl?: typeof fetch;
@@ -294,6 +392,7 @@ export function useTasks({
   accessToken,
   householdId,
   currentMember,
+  members = [],
   equippedCompanion,
   companionAffinity = null,
   fetchImpl = fetch,
@@ -301,6 +400,9 @@ export function useTasks({
 }: UseTasksOptions) {
   const queryClient = useQueryClient();
   const [pendingTaskIds, setPendingTaskIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [pendingItemIds, setPendingItemIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const inFlightCompletesRef = useRef(0);
@@ -421,7 +523,7 @@ export function useTasks({
       }
     },
     onSuccess: (response) => {
-      reconcileUpdatedTask(queryClient, householdId, response.task);
+      reconcileTask(queryClient, householdId, response.task);
     },
     onSettled: () => {
       void queryClient.invalidateQueries({
@@ -552,12 +654,189 @@ export function useTasks({
     },
   });
 
+  const addTaskItemMutation = useMutation({
+    mutationFn: ({
+      taskId,
+      input,
+    }: {
+      taskId: string;
+      input: CreateTaskItemInput;
+    }) => addTaskItem(apiUrl, accessToken, taskId, input, fetchImpl),
+    onMutate: async ({ taskId, input }) => {
+      await queryClient.cancelQueries({
+        queryKey: tasksQueryKey(householdId),
+      });
+      const tempItemId = crypto.randomUUID();
+      setPendingItemIds((prev) => {
+        const next = new Set(prev);
+        next.add(tempItemId);
+        return next;
+      });
+      return applyOptimisticAddTaskItem(
+        queryClient,
+        householdId,
+        taskId,
+        input,
+        tempItemId,
+      );
+    },
+    onError: (_error, _variables, context) => {
+      if (context) {
+        rollbackTasksCache(queryClient, householdId, context.previousTasks);
+      }
+    },
+    onSuccess: (response) => {
+      reconcileTask(queryClient, householdId, response.task);
+    },
+    onSettled: (_data, _error, _variables, context) => {
+      if (context) {
+        setPendingItemIds((prev) => {
+          if (!prev.has(context.optimisticItem.id)) {
+            return prev;
+          }
+          const next = new Set(prev);
+          next.delete(context.optimisticItem.id);
+          return next;
+        });
+      }
+      void queryClient.invalidateQueries({
+        queryKey: tasksQueryKey(householdId),
+      });
+    },
+  });
+
+  const toggleTaskItemMutation = useMutation({
+    mutationFn: ({
+      taskId,
+      itemId,
+      completed,
+    }: {
+      taskId: string;
+      itemId: string;
+      completed: boolean;
+    }) =>
+      toggleTaskItem(
+        apiUrl,
+        accessToken,
+        taskId,
+        itemId,
+        { completed },
+        fetchImpl,
+      ),
+    onMutate: async ({ taskId, itemId, completed }) => {
+      await queryClient.cancelQueries({
+        queryKey: tasksQueryKey(householdId),
+      });
+      return applyOptimisticToggleTaskItem(
+        queryClient,
+        householdId,
+        taskId,
+        itemId,
+        completed,
+        currentMember?.id ?? null,
+      );
+    },
+    onError: (_error, _variables, context) => {
+      if (context) {
+        rollbackTasksCache(queryClient, householdId, context.previousTasks);
+      }
+    },
+    onSuccess: (response) => {
+      reconcileTask(queryClient, householdId, response.task);
+
+      const serverBalance: MemberBalance = {
+        xp: response.member.xp,
+        coins: response.member.coins,
+      };
+      const currentLatest =
+        latestConfirmedRef.current?.memberId === response.member.id
+          ? latestConfirmedRef.current.balance
+          : null;
+      const pickedLatest = pickLatestMemberBalance(
+        currentLatest,
+        serverBalance,
+      );
+
+      // Si hay completados de tareas simples en vuelo, evita sobrescribir el saldo optimista con una respuesta anterior.
+      if (inFlightCompletesRef.current > 0) {
+        latestConfirmedRef.current = {
+          memberId: response.member.id,
+          balance: pickedLatest,
+        };
+        const actorBonus = response.progress.isCompleted
+          ? (response.progress.payouts.find(
+              (p) => p.memberId === response.member.id,
+            )?.bonusPoints ?? 0)
+          : 0;
+        const deltaPoints = (response.points?.pointsEarned ?? 0) + actorBonus;
+        if (deltaPoints > 0) {
+          const adjusted = applyMemberBalanceDelta(
+            queryClient,
+            householdId,
+            response.member.id,
+            { xp: pointsToXp(deltaPoints), coins: deltaPoints },
+            serverBalance,
+          );
+          onBalanceChange?.(response.member.id, adjusted);
+        }
+      } else {
+        const reconciledActor = reconcileMemberBalance(
+          queryClient,
+          householdId,
+          {
+            id: response.member.id,
+            xp: pickedLatest.xp,
+            coins: pickedLatest.coins,
+          },
+        );
+        onBalanceChange?.(response.member.id, reconciledActor);
+      }
+
+      if (response.progress.isCompleted) {
+        for (const payout of response.progress.payouts) {
+          if (
+            payout.memberId === response.member.id ||
+            payout.bonusPoints <= 0
+          ) {
+            continue;
+          }
+          const contributor = members.find((m) => m.id === payout.memberId);
+          // Prioriza el saldo fresco de `members` para evitar arrastrar un caché obsoleto de otro contribuidor.
+          const updatedContributor = contributor
+            ? reconcileMemberBalance(queryClient, householdId, {
+                id: payout.memberId,
+                xp: contributor.xp + pointsToXp(payout.bonusPoints),
+                coins: contributor.coins + payout.bonusPoints,
+              })
+            : applyMemberBalanceDelta(
+                queryClient,
+                householdId,
+                payout.memberId,
+                {
+                  xp: pointsToXp(payout.bonusPoints),
+                  coins: payout.bonusPoints,
+                },
+              );
+          onBalanceChange?.(payout.memberId, updatedContributor);
+        }
+      }
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({
+        queryKey: tasksQueryKey(householdId),
+      });
+    },
+  });
+
   return {
     tasksQuery,
     pendingTaskIds,
+    pendingItemIds,
     createTaskMutation,
     updateTaskMutation,
     archiveTaskMutation,
     completeTaskMutation,
+    addTaskItemMutation,
+    toggleTaskItemMutation,
   };
 }

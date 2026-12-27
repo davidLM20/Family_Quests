@@ -3,11 +3,22 @@ import {
   TASK_CATEGORIES,
   type Task,
   type TaskCategory,
+  type TaskItem,
+  type TaskType,
 } from "@family-quests/shared";
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { type MemberBalance, useTasks } from "../hooks/useTasks.js";
 import {
   buildCompletionFeedback,
+  buildCompoundItemFeedback,
+  CATEGORY_BADGE_CLASSES,
   type CompletionFeedbackModel,
   countTasksByCategory,
   filterTasksByCategory,
@@ -16,13 +27,7 @@ import {
 } from "../lib/task-view.js";
 import { CategoryFilterBar } from "./CategoryFilterBar.js";
 import { CompletionFeedbackToast } from "./CompletionFeedbackToast.js";
-
-const CATEGORY_BADGE_CLASSES: Record<TaskCategory, string> = {
-  Cocina: "bg-orange-100 text-orange-800",
-  Limpieza: "bg-sky-100 text-sky-800",
-  Compras: "bg-emerald-100 text-emerald-800",
-  Otros: "bg-slate-100 text-slate-700",
-};
+import { CompoundMissionChecklist } from "./CompoundMissionChecklist.js";
 
 const FEEDBACK_DURATION_MS = 2500;
 
@@ -43,6 +48,7 @@ export interface TaskPoolSectionProps {
   accessToken: string;
   householdId: string;
   currentMember: Member | null;
+  members?: ReadonlyArray<Member>;
   onBalanceChange: (memberId: string, balance: MemberBalance) => void;
   fetchImpl?: typeof fetch;
 }
@@ -52,23 +58,32 @@ export function TaskPoolSection({
   accessToken,
   householdId,
   currentMember,
+  members,
   onBalanceChange,
   fetchImpl,
 }: TaskPoolSectionProps) {
   const equippedCompanion = currentMember?.companion ?? null;
+  const householdMembers = useMemo(
+    () => members ?? (currentMember ? [currentMember] : []),
+    [members, currentMember],
+  );
 
   const {
     tasksQuery,
     pendingTaskIds,
+    pendingItemIds,
     createTaskMutation,
     updateTaskMutation,
     archiveTaskMutation,
     completeTaskMutation,
+    addTaskItemMutation,
+    toggleTaskItemMutation,
   } = useTasks({
     apiUrl,
     accessToken,
     householdId,
     currentMember,
+    members: householdMembers,
     equippedCompanion,
     fetchImpl,
     onBalanceChange,
@@ -80,7 +95,12 @@ export function TaskPoolSection({
 
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState<TaskCategory>("Cocina");
+  const [taskType, setTaskType] = useState<TaskType>("simple");
   const [basePoints, setBasePoints] = useState("10");
+  const [draftItemLabel, setDraftItemLabel] = useState("");
+  const [draftItems, setDraftItems] = useState<
+    Array<{ id: string; label: string }>
+  >([]);
   const [formError, setFormError] = useState<string | null>(null);
 
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
@@ -123,6 +143,34 @@ export function TaskPoolSection({
     }, FEEDBACK_DURATION_MS);
   };
 
+  const handleAddDraftItem = () => {
+    const trimmed = draftItemLabel.trim();
+    if (!trimmed) {
+      return;
+    }
+    if (draftItems.length >= 50) {
+      setFormError("Máximo 50 ítems iniciales por misión.");
+      return;
+    }
+    setDraftItems((prev) => [
+      ...prev,
+      { id: crypto.randomUUID(), label: trimmed },
+    ]);
+    setDraftItemLabel("");
+    setFormError(null);
+  };
+
+  const handleDraftItemKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      handleAddDraftItem();
+    }
+  };
+
+  const handleRemoveDraftItem = (idToRemove: string) => {
+    setDraftItems((prev) => prev.filter((item) => item.id !== idToRemove));
+  };
+
   const handleCreate = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmedTitle = title.trim();
@@ -137,17 +185,38 @@ export function TaskPoolSection({
       return;
     }
 
+    const pendingDraft = draftItemLabel.trim();
+    const combinedItems =
+      taskType === "compound"
+        ? [
+            ...draftItems.map((item) => item.label),
+            ...(pendingDraft ? [pendingDraft] : []),
+          ]
+        : [];
+
+    if (combinedItems.length > 50) {
+      setFormError("Máximo 50 ítems iniciales por misión.");
+      return;
+    }
+
     setFormError(null);
     createTaskMutation.mutate(
       {
         title: trimmedTitle,
         category,
         basePoints: parsedPoints,
+        type: taskType,
+        ...(taskType === "compound" && combinedItems.length > 0
+          ? { items: combinedItems.map((label) => ({ label })) }
+          : {}),
       },
       {
         onSuccess: () => {
           setTitle("");
+          setTaskType("simple");
           setBasePoints("10");
+          setDraftItemLabel("");
+          setDraftItems([]);
           setIsCreateOpen(false);
         },
         onError: (error) => {
@@ -273,6 +342,71 @@ export function TaskPoolSection({
     });
   };
 
+  const handleAddCompoundItem = (taskId: string, label: string) => {
+    if (pendingTaskIds.has(taskId)) {
+      return;
+    }
+    setFormError(null);
+    addTaskItemMutation.mutate(
+      { taskId, input: { label } },
+      {
+        onError: (error) => {
+          setFormError(
+            error instanceof Error
+              ? error.message
+              : "No se pudo añadir el ítem.",
+          );
+        },
+      },
+    );
+  };
+
+  const handleToggleCompoundItem = (
+    task: Task,
+    item: TaskItem,
+    completed: boolean,
+  ) => {
+    if (pendingTaskIds.has(task.id) || pendingItemIds.has(item.id)) {
+      return;
+    }
+    setFormError(null);
+    feedbackTokenRef.current += 1;
+    const attemptToken = feedbackTokenRef.current;
+
+    toggleTaskItemMutation.mutate(
+      { taskId: task.id, itemId: item.id, completed },
+      {
+        onSuccess: (response) => {
+          if (feedbackTokenRef.current !== attemptToken) {
+            return;
+          }
+          const companionForFeedback =
+            response.member.companion !== undefined
+              ? response.member.companion
+              : equippedCompanion;
+          const nextFeedback = buildCompoundItemFeedback({
+            task: response.task,
+            item: response.item,
+            points: response.points,
+            progress: response.progress,
+            currentMemberId: response.member.id,
+            companion: companionForFeedback,
+          });
+          if (nextFeedback) {
+            showFeedback(nextFeedback);
+          }
+        },
+        onError: (error) => {
+          setFormError(
+            error instanceof Error
+              ? error.message
+              : "No se pudo actualizar el ítem.",
+          );
+        },
+      },
+    );
+  };
+
   const tasks = tasksQuery.data ?? [];
   const categoryCounts = useMemo(() => countTasksByCategory(tasks), [tasks]);
   const filteredTasks = useMemo(
@@ -326,7 +460,11 @@ export function TaskPoolSection({
               type="text"
               value={title}
               onChange={(event) => setTitle(event.target.value)}
-              placeholder="Ej. Lavar los platos"
+              placeholder={
+                taskType === "compound"
+                  ? "Ej. Hacer mercado semanal"
+                  : "Ej. Lavar los platos"
+              }
               maxLength={120}
               aria-label="Título de la tarea"
               className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm text-[#1F2937] focus:border-[#2E7D00] focus:bg-white focus:outline-none sm:col-span-6"
@@ -358,6 +496,76 @@ export function TaskPoolSection({
               className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm font-bold text-[#1F2937] tabular-nums focus:border-[#2E7D00] focus:bg-white focus:outline-none sm:col-span-3"
             />
           </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <select
+              value={taskType}
+              onChange={(event) => {
+                const nextType = event.target.value as TaskType;
+                setTaskType(nextType);
+                if (nextType === "simple") {
+                  setDraftItems([]);
+                  setDraftItemLabel("");
+                }
+              }}
+              aria-label="Tipo de tarea"
+              className="min-h-[44px] rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-3 py-2 text-sm font-semibold text-[#1F2937] focus:border-[#2E7D00] focus:bg-white focus:outline-none"
+            >
+              <option value="simple">Tarea simple (1-tap)</option>
+              <option value="compound">Misión compuesta (checklist)</option>
+            </select>
+          </div>
+
+          {taskType === "compound" && (
+            <div className="space-y-3 rounded-xl bg-[#F7F8FA] p-4">
+              <p className="text-xs font-bold text-[#4B5563]">
+                Ítems iniciales de la misión (opcional)
+              </p>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={draftItemLabel}
+                  onChange={(event) => setDraftItemLabel(event.target.value)}
+                  onKeyDown={handleDraftItemKeyDown}
+                  placeholder="Ej. Leche"
+                  maxLength={120}
+                  aria-label="Ítem inicial de la misión"
+                  className="min-h-[44px] min-w-0 flex-1 rounded-xl border-2 border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#1F2937] focus:border-[#2E7D00] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddDraftItem}
+                  className="min-h-[44px] shrink-0 cursor-pointer rounded-xl border-2 border-[#E5E7EB] border-b-4 bg-white px-4 py-2 text-xs font-bold text-[#1F2937] transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+                >
+                  + Añadir ítem
+                </button>
+              </div>
+
+              {draftItems.length > 0 && (
+                <ul className="space-y-2">
+                  {draftItems.map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border-2 border-[#E5E7EB] bg-white px-3 py-2"
+                    >
+                      <span className="truncate text-sm font-semibold text-[#1F2937]">
+                        {item.label}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveDraftItem(item.id)}
+                        aria-label={`Quitar ${item.label}`}
+                        className="min-h-[44px] min-w-[44px] shrink-0 cursor-pointer rounded-xl border-2 border-[#E5E7EB] border-b-4 bg-white px-3 py-2 text-xs font-bold text-[#4B5563] transition-all active:translate-y-[2px] active:border-b-2 motion-reduce:transition-none motion-reduce:active:translate-y-0"
+                      >
+                        Quitar
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
 
           <div className="flex flex-wrap gap-3">
             <button
@@ -510,7 +718,7 @@ export function TaskPoolSection({
                     </div>
                   </form>
                 ) : (
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
                     {task.type === "simple" ? (
                       <button
                         type="button"
@@ -545,23 +753,16 @@ export function TaskPoolSection({
                         </span>
                       </button>
                     ) : (
-                      <div className="flex min-h-[44px] min-w-0 flex-1 items-center justify-between gap-3 rounded-xl border-2 border-[#E5E7EB] bg-[#F7F8FA] px-4 py-3">
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="truncate text-sm font-bold text-[#1F2937]">
-                              {task.title}
-                            </p>
-                            <span
-                              className={`rounded-full px-3 py-1 text-xs font-bold ${CATEGORY_BADGE_CLASSES[task.category]}`}
-                            >
-                              {task.category}
-                            </span>
-                          </div>
-                          <p className="text-xs font-semibold text-[#4B5563] tabular-nums">
-                            {task.basePoints} pts base · misión compuesta
-                          </p>
-                        </div>
-                      </div>
+                      <CompoundMissionChecklist
+                        task={task}
+                        members={householdMembers}
+                        disabled={isPendingCreate}
+                        isAddingItem={addTaskItemMutation.isPending}
+                        isTogglingItem={toggleTaskItemMutation.isPending}
+                        pendingItemIds={pendingItemIds}
+                        onAddItem={handleAddCompoundItem}
+                        onToggleItem={handleToggleCompoundItem}
+                      />
                     )}
 
                     <div className="flex shrink-0 items-center gap-2">

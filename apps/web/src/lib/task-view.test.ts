@@ -2,6 +2,7 @@ import type { CompanionSummary, Task } from "@family-quests/shared";
 import { describe, expect, it } from "vitest";
 import {
   buildCompletionFeedback,
+  buildCompoundItemFeedback,
   countTasksByCategory,
   filterTasksByCategory,
   getTaskExpectedPoints,
@@ -188,5 +189,65 @@ describe("task-view helpers", () => {
     expect(zeroRateBonus.ariaAnnouncement).toBe(
       "Lavar platos completada: +15 pts.",
     );
+  });
+
+  it("formatea micro-feedback de misión compuesta para puntos parciales, bono de compañero, bono de cierre y antifarming", () => {
+    const marketTask = {
+      id: "33333333-3333-4333-8333-333333333333",
+      title: "Hacer mercado",
+    };
+    const memberId = "22222222-2222-4222-8222-222222222222";
+    const marketOwl: CompanionSummary = {
+      id: "44444444-4444-4444-8444-444444444445",
+      slug: "market-owl",
+      name: "Búho Mercader",
+      affinityCategory: "Compras",
+      bonusRate: 0.2,
+    };
+
+    // Parcial sin afinidad
+    const partialOnly = buildCompoundItemFeedback({
+      task: marketTask,
+      item: { label: "Leche" },
+      points: { pointsEarned: 20, bonusApplied: false, appliedBonusRate: 0 },
+      progress: { isCompleted: false, bonusPerContributor: 0, payouts: [] },
+      currentMemberId: memberId,
+      companion: null,
+    });
+    expect(partialOnly).not.toBeNull();
+    expect(partialOnly?.pointsEarned).toBe(20);
+    expect(partialOnly?.bonusApplied).toBe(false);
+    expect(partialOnly?.taskTitle).toBe("Hacer mercado · Leche");
+
+    // Parcial con compañero + cierre 100% con bono de cierre
+    const closureWithCompanion = buildCompoundItemFeedback({
+      task: marketTask,
+      item: { label: "Pan" },
+      points: { pointsEarned: 16, bonusApplied: true, appliedBonusRate: 0.2 },
+      progress: {
+        isCompleted: true,
+        bonusPerContributor: 5,
+        payouts: [{ memberId, bonusPoints: 5 }],
+      },
+      currentMemberId: memberId,
+      companion: marketOwl,
+    });
+    expect(closureWithCompanion?.pointsEarned).toBe(21);
+    expect(closureWithCompanion?.bonusApplied).toBe(true);
+    expect(closureWithCompanion?.bonusLabel).toContain("+20% · Búho Mercader");
+    expect(closureWithCompanion?.bonusLabel).toContain("Bono de cierre +5 pts");
+    expect(closureWithCompanion?.companionReaction).toContain("100%");
+    expect(closureWithCompanion?.companionReaction).toContain("Búho Mercader");
+
+    // Antifarming (points: null y no cerrada) -> null
+    const noPoints = buildCompoundItemFeedback({
+      task: marketTask,
+      item: { label: "Leche" },
+      points: null,
+      progress: { isCompleted: false, bonusPerContributor: 0, payouts: [] },
+      currentMemberId: memberId,
+      companion: marketOwl,
+    });
+    expect(noPoints).toBeNull();
   });
 });

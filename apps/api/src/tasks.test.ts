@@ -1,7 +1,9 @@
 import {
+  addTaskItemResponseSchema,
   completeTaskResponseSchema,
   taskListResponseSchema,
   taskResponseSchema,
+  toggleTaskItemResponseSchema,
 } from "@family-quests/shared";
 import { describe, expect, it } from "vitest";
 import { createApp } from "./app.js";
@@ -543,5 +545,564 @@ describe("Tasks API (/tasks/*)", () => {
       headers: { Authorization: "Bearer token-b1" },
     });
     expect(completeB.status).toBe(404);
+  });
+
+  it("exige auth (401), membresía (403), UUIDs/payloads válidos (400) y aislamiento entre hogares (404) en endpoints de ítems", async () => {
+    const { testApp } = createTestContext();
+    const unknownItemId = "88888888-8888-4888-8888-888888888888";
+
+    // 401 sin token o inválido
+    const unauthAdd = await testApp.request(`/tasks/${UNKNOWN_TASK_ID}/items`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "Leche" }),
+    });
+    const unauthToggle = await testApp.request(
+      `/tasks/${UNKNOWN_TASK_ID}/items/${unknownItemId}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer bad-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: true }),
+      },
+    );
+    expect(unauthAdd.status).toBe(401);
+    expect(unauthToggle.status).toBe(401);
+
+    // 403 sin hogar
+    const orphanAdd = await testApp.request(`/tasks/${UNKNOWN_TASK_ID}/items`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-orphan",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ label: "Leche" }),
+    });
+    const orphanToggle = await testApp.request(
+      `/tasks/${UNKNOWN_TASK_ID}/items/${unknownItemId}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-orphan",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: true }),
+      },
+    );
+    expect(orphanAdd.status).toBe(403);
+    expect(orphanToggle.status).toBe(403);
+
+    // 400 UUIDs y payloads inválidos
+    const badTaskUuidAdd = await testApp.request("/tasks/bad-uuid/items", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-a1",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ label: "Leche" }),
+    });
+    const badPayloadAdd = await testApp.request(
+      `/tasks/${UNKNOWN_TASK_ID}/items`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ label: "   " }),
+      },
+    );
+    const badItemUuidToggle = await testApp.request(
+      `/tasks/${UNKNOWN_TASK_ID}/items/not-a-uuid`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: true }),
+      },
+    );
+    const badPayloadToggle = await testApp.request(
+      `/tasks/${UNKNOWN_TASK_ID}/items/${unknownItemId}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: "yes" }),
+      },
+    );
+    expect(badTaskUuidAdd.status).toBe(400);
+    expect(badPayloadAdd.status).toBe(400);
+    expect(badItemUuidToggle.status).toBe(400);
+    expect(badPayloadToggle.status).toBe(400);
+
+    // Crear misión compuesta en Hogar A y verificar 404 desde Hogar B
+    const createRes = await testApp.request("/tasks", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-a1",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: "Hacer mercado",
+        category: "Compras",
+        basePoints: 40,
+        type: "compound",
+        items: [{ label: "Leche" }],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { task: compoundTask } = taskResponseSchema.parse(
+      await createRes.json(),
+    );
+    const firstItem = compoundTask.items?.[0];
+    expect(firstItem).toBeDefined();
+    if (!firstItem) {
+      return;
+    }
+
+    const crossAdd = await testApp.request(`/tasks/${compoundTask.id}/items`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-b1",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ label: "Intruso" }),
+    });
+    const crossToggle = await testApp.request(
+      `/tasks/${compoundTask.id}/items/${firstItem.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-b1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: true }),
+      },
+    );
+    const missingItemToggle = await testApp.request(
+      `/tasks/${compoundTask.id}/items/${unknownItemId}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: true }),
+      },
+    );
+    expect(crossAdd.status).toBe(404);
+    expect(crossToggle.status).toBe(404);
+    expect(missingItemToggle.status).toBe(404);
+  });
+
+  it("crea misión compuesta con ítems iniciales, los hidrata ordenados en GET /tasks y ejecuta flujo colaborativo multi-miembro con bono de cierre", async () => {
+    const { testApp, taskRepo } = createTestContext();
+    const companionComprasId = "55555555-5555-4555-8555-555555555552";
+
+    taskRepo.seedCompanion({
+      id: companionComprasId,
+      slug: "market-owl",
+      name: "Búho Mercader",
+      affinityCategory: "Compras",
+      bonusRate: 0.2,
+    });
+    taskRepo.seedMember({
+      id: MEMBER_A2_ID,
+      householdId: HOUSEHOLD_A_ID,
+      userId: USER_A2_ID,
+      displayName: "Carlos",
+      companionId: companionComprasId,
+      companionChangedAt: "2026-01-10T10:00:00.000Z",
+      xp: 10,
+      coins: 5,
+    });
+
+    // Crear misión compuesta con 2 ítems iniciales (basePoints: 40)
+    const createRes = await testApp.request("/tasks", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-a1",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: "Hacer mercado semanal",
+        category: "Compras",
+        basePoints: 40,
+        type: "compound",
+        items: [{ label: "Leche" }, { label: "Huevos" }],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { task: createdTask } = taskResponseSchema.parse(
+      await createRes.json(),
+    );
+    expect(createdTask.items?.map((i) => i.label)).toEqual(["Leche", "Huevos"]);
+
+    // GET /tasks hidrata los ítems ordenados ascendentemente
+    const listRes = await testApp.request("/tasks", {
+      headers: { Authorization: "Bearer token-a2" },
+    });
+    expect(listRes.status).toBe(200);
+    const listed = taskListResponseSchema.parse(await listRes.json());
+    expect(listed.tasks).toHaveLength(1);
+    expect(listed.tasks[0]?.items?.map((i) => i.label)).toEqual([
+      "Leche",
+      "Huevos",
+    ]);
+
+    const leche = createdTask.items?.[0];
+    const huevos = createdTask.items?.[1];
+    expect(leche).toBeDefined();
+    expect(huevos).toBeDefined();
+    if (!leche || !huevos) {
+      return;
+    }
+
+    // Miembro A1 (sin afinidad) tacha "Leche" (1/2 -> itemBasePoints = 20 -> +20 pts)
+    const toggle1Res = await testApp.request(
+      `/tasks/${createdTask.id}/items/${leche.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: true }),
+      },
+    );
+    expect(toggle1Res.status).toBe(200);
+    const toggle1 = toggleTaskItemResponseSchema.parse(await toggle1Res.json());
+    expect(toggle1.progress.completedItems).toBe(1);
+    expect(toggle1.progress.totalItems).toBe(2);
+    expect(toggle1.progress.percentage).toBe(50);
+    expect(toggle1.progress.itemBasePoints).toBe(20);
+    expect(toggle1.progress.isCompleted).toBe(false);
+    expect(toggle1.points?.pointsEarned).toBe(20);
+    expect(toggle1.points?.bonusApplied).toBe(false);
+    expect(toggle1.member.xp).toBe(20);
+    expect(toggle1.member.coins).toBe(20);
+
+    // Añadir un tercer ítem "Pan" -> 1/3 -> 33%, itemBasePoints = Math.round(40/3) = 13
+    const addItemRes = await testApp.request(`/tasks/${createdTask.id}/items`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-a2",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ label: "Pan" }),
+    });
+    expect(addItemRes.status).toBe(201);
+    const added = addTaskItemResponseSchema.parse(await addItemRes.json());
+    expect(added.item.label).toBe("Pan");
+    expect(added.progress.totalItems).toBe(3);
+    expect(added.progress.completedItems).toBe(1);
+    expect(added.progress.percentage).toBe(33);
+    expect(added.progress.itemBasePoints).toBe(13);
+
+    // Miembro A2 (afinidad Compras +20%) tacha "Huevos" -> itemBasePoints = 13 * 1.2 = 16
+    const toggle2Res = await testApp.request(
+      `/tasks/${createdTask.id}/items/${huevos.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a2",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: true }),
+      },
+    );
+    expect(toggle2Res.status).toBe(200);
+    const toggle2 = toggleTaskItemResponseSchema.parse(await toggle2Res.json());
+    expect(toggle2.progress.percentage).toBe(67);
+    expect(toggle2.progress.isCompleted).toBe(false);
+    expect(toggle2.points?.pointsEarned).toBe(16);
+    expect(toggle2.points?.bonusApplied).toBe(true);
+    expect(toggle2.member.xp).toBe(26); // 10 inicial + 16
+    expect(toggle2.member.coins).toBe(21); // 5 inicial + 16
+
+    // Miembro A2 tacha el último ítem "Pan" -> 100%, cierra misión y reparte bono de cierre:
+    // closureBonusTotal = Math.round(40 * 0.25) = 10 -> 2 contribuidores únicos -> 5 pts c/u
+    const toggle3Res = await testApp.request(
+      `/tasks/${createdTask.id}/items/${added.item.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a2",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: true }),
+      },
+    );
+    expect(toggle3Res.status).toBe(200);
+    const toggle3 = toggleTaskItemResponseSchema.parse(await toggle3Res.json());
+    expect(toggle3.task.status).toBe("completed");
+    expect(toggle3.progress.percentage).toBe(100);
+    expect(toggle3.progress.isCompleted).toBe(true);
+    expect(toggle3.progress.closureBonusTotal).toBe(10);
+    expect(toggle3.progress.bonusPerContributor).toBe(5);
+    expect(toggle3.progress.payouts).toEqual([
+      { memberId: MEMBER_A1_ID, bonusPoints: 5 },
+      { memberId: MEMBER_A2_ID, bonusPoints: 5 },
+    ]);
+    expect(toggle3.points?.pointsEarned).toBe(16);
+    // A2: 26 + 16 (parcial) + 5 (bono cierre) = 47 XP; 21 + 16 + 5 = 42 coins
+    expect(toggle3.member.xp).toBe(47);
+    expect(toggle3.member.coins).toBe(42);
+
+    // Verificar saldo de A1 (otro contribuidor) y los task_logs exactos
+    const memberA1 = taskRepo.getMemberById(MEMBER_A1_ID);
+    expect(memberA1?.xp).toBe(25); // 20 + 5 bono cierre
+    expect(memberA1?.coins).toBe(25);
+
+    const logs = taskRepo.listTaskLogs(createdTask.id);
+    expect(logs).toHaveLength(5); // 3 ítems + 2 bonos de cierre
+    expect(
+      logs
+        .filter((l) => l.memberId === MEMBER_A1_ID)
+        .map((l) => l.pointsEarned),
+    ).toEqual([20, 5]);
+    expect(
+      logs
+        .filter((l) => l.memberId === MEMBER_A2_ID)
+        .map((l) => l.pointsEarned),
+    ).toEqual([16, 16, 5]);
+
+    // Una vez completada, rechaza 409 nuevas modificaciones, altas o reapertura vía PATCH /tasks/:id
+    const addAfterClose = await testApp.request(
+      `/tasks/${createdTask.id}/items`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ label: "Café" }),
+      },
+    );
+    const toggleAfterClose = await testApp.request(
+      `/tasks/${createdTask.id}/items/${leche.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: false }),
+      },
+    );
+    const reopenViaPatch = await testApp.request(`/tasks/${createdTask.id}`, {
+      method: "PATCH",
+      headers: {
+        Authorization: "Bearer token-a1",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ status: "active" }),
+    });
+    const changeTypeViaPatch = await testApp.request(
+      `/tasks/${createdTask.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ type: "simple" }),
+      },
+    );
+    const archiveAfterClose = await testApp.request(
+      `/tasks/${createdTask.id}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: "Bearer token-a1" },
+      },
+    );
+    expect(addAfterClose.status).toBe(409);
+    expect(toggleAfterClose.status).toBe(409);
+    expect(reopenViaPatch.status).toBe(409);
+    expect(changeTypeViaPatch.status).toBe(409);
+    expect(archiveAfterClose.status).toBe(409);
+    // El saldo y los logs no cambian tras intentar reabrirla o archivarla
+    expect(taskRepo.getMemberById(MEMBER_A1_ID)?.xp).toBe(25);
+    expect(taskRepo.getMemberById(MEMBER_A2_ID)?.xp).toBe(47);
+    expect(taskRepo.listTaskLogs(createdTask.id)).toHaveLength(5);
+  });
+
+  it("evita farming al desmarcar/remarcar un ítem ya recompensado y rechaza 409 en tareas simple o archivadas", async () => {
+    const { testApp, taskRepo } = createTestContext();
+
+    // Crear misión compuesta con 2 ítems
+    const compoundRes = await testApp.request("/tasks", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-a1",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: "Compras rápidas",
+        category: "Compras",
+        basePoints: 20,
+        type: "compound",
+        items: [{ label: "Agua" }, { label: "Fruta" }],
+      }),
+    });
+    const { task: compoundTask } = taskResponseSchema.parse(
+      await compoundRes.json(),
+    );
+    const agua = compoundTask.items?.[0];
+    expect(agua).toBeDefined();
+    if (!agua) {
+      return;
+    }
+
+    // Marcar "Agua" -> otorga 10 pts
+    const firstCheckRes = await testApp.request(
+      `/tasks/${compoundTask.id}/items/${agua.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: true }),
+      },
+    );
+    const firstCheck = toggleTaskItemResponseSchema.parse(
+      await firstCheckRes.json(),
+    );
+    expect(firstCheck.points?.pointsEarned).toBe(10);
+    expect(firstCheck.member.xp).toBe(10);
+    expect(firstCheck.member.coins).toBe(10);
+
+    // Idempotente: volver a enviar completed: true no otorga puntos
+    const idempotentRes = await testApp.request(
+      `/tasks/${compoundTask.id}/items/${agua.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: true }),
+      },
+    );
+    const idempotent = toggleTaskItemResponseSchema.parse(
+      await idempotentRes.json(),
+    );
+    expect(idempotent.points).toBeNull();
+    expect(idempotent.member.xp).toBe(10);
+
+    // Desmarcar -> limpia completedBy/completedAt, conserva saldo positivo
+    const uncheckRes = await testApp.request(
+      `/tasks/${compoundTask.id}/items/${agua.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: false }),
+      },
+    );
+    const uncheck = toggleTaskItemResponseSchema.parse(await uncheckRes.json());
+    expect(uncheck.item.completedBy).toBeNull();
+    expect(uncheck.item.completedAt).toBeNull();
+    expect(uncheck.points).toBeNull();
+    expect(uncheck.progress.percentage).toBe(0);
+    expect(uncheck.member.xp).toBe(10);
+    expect(uncheck.member.coins).toBe(10);
+
+    // Remarcar -> actualiza estado y progreso, pero NO otorga puntos extra
+    const recheckRes = await testApp.request(
+      `/tasks/${compoundTask.id}/items/${agua.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: true }),
+      },
+    );
+    const recheck = toggleTaskItemResponseSchema.parse(await recheckRes.json());
+    expect(recheck.item.completedBy).toBe(MEMBER_A1_ID);
+    expect(recheck.progress.percentage).toBe(50);
+    expect(recheck.points).toBeNull();
+    expect(recheck.member.xp).toBe(10);
+    expect(recheck.member.coins).toBe(10);
+    expect(taskRepo.listTaskLogs(compoundTask.id)).toHaveLength(1);
+
+    // Archivar misión compuesta -> 409 en add y toggle
+    await testApp.request(`/tasks/${compoundTask.id}`, {
+      method: "DELETE",
+      headers: { Authorization: "Bearer token-a1" },
+    });
+    const addArchived = await testApp.request(
+      `/tasks/${compoundTask.id}/items`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ label: "Extra" }),
+      },
+    );
+    const toggleArchived = await testApp.request(
+      `/tasks/${compoundTask.id}/items/${agua.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: false }),
+      },
+    );
+    expect(addArchived.status).toBe(409);
+    expect(toggleArchived.status).toBe(409);
+
+    // Tarea simple -> 409 en add y toggle
+    const simpleRes = await testApp.request("/tasks", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-a1",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: "Barrer",
+        category: "Limpieza",
+        basePoints: 10,
+      }),
+    });
+    const { task: simpleTask } = taskResponseSchema.parse(
+      await simpleRes.json(),
+    );
+    const addSimple = await testApp.request(`/tasks/${simpleTask.id}/items`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer token-a1",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ label: "Escoba" }),
+    });
+    const toggleSimple = await testApp.request(
+      `/tasks/${simpleTask.id}/items/${agua.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-a1",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ completed: true }),
+      },
+    );
+    expect(addSimple.status).toBe(409);
+    expect(toggleSimple.status).toBe(409);
   });
 });

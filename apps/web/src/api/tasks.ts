@@ -1,14 +1,22 @@
 import {
+  type AddTaskItemResponse,
+  addTaskItemResponseSchema,
   type CompleteTaskResponse,
   type CreateTaskInput,
+  type CreateTaskItemInput,
   completeTaskResponseSchema,
   createTaskInputSchema,
+  createTaskItemInputSchema,
   type ListTasksQuery,
   listTasksQuerySchema,
   type TaskListResponse,
   type TaskResponse,
+  type ToggleTaskItemInput,
+  type ToggleTaskItemResponse,
   taskListResponseSchema,
   taskResponseSchema,
+  toggleTaskItemInputSchema,
+  toggleTaskItemResponseSchema,
   type UpdateTaskInput,
   updateTaskInputSchema,
 } from "@family-quests/shared";
@@ -173,5 +181,44 @@ export async function completeTask(
     method: "POST",
     fetchImpl,
     schema: completeTaskResponseSchema,
+  });
+}
+
+export async function addTaskItem(
+  baseUrl: string,
+  token: string,
+  taskId: string,
+  input: CreateTaskItemInput,
+  fetchImpl: typeof fetch = fetch,
+): Promise<AddTaskItemResponse> {
+  const payload = createTaskItemInputSchema.parse(input);
+  return requestJson({
+    baseUrl,
+    path: `/tasks/${encodeURIComponent(taskId)}/items`,
+    token,
+    method: "POST",
+    body: payload,
+    fetchImpl,
+    schema: addTaskItemResponseSchema,
+  });
+}
+
+export async function toggleTaskItem(
+  baseUrl: string,
+  token: string,
+  taskId: string,
+  itemId: string,
+  input: ToggleTaskItemInput,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ToggleTaskItemResponse> {
+  const payload = toggleTaskItemInputSchema.parse(input);
+  return requestJson({
+    baseUrl,
+    path: `/tasks/${encodeURIComponent(taskId)}/items/${encodeURIComponent(itemId)}`,
+    token,
+    method: "PATCH",
+    body: payload,
+    fetchImpl,
+    schema: toggleTaskItemResponseSchema,
   });
 }
