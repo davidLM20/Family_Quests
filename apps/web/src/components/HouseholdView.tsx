@@ -168,7 +168,7 @@ export function HouseholdView({
                   <p className="truncate text-sm font-bold text-[#1F2937]">
                     {member.displayName}
                     {isCurrentUser && (
-                      <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-[#2E7D00]">
+                      <span className="ml-2 rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-[#2E7D00]">
                         Tú
                       </span>
                     )}

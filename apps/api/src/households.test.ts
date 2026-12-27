@@ -417,4 +417,111 @@ describe("createDrizzleHouseholdRepository error mapping", () => {
       }),
     ).rejects.toBeInstanceOf(AlreadyInHouseholdError);
   });
+
+  it("mapea el leftJoin de companions en getByUserId y joinByInviteCode de createDrizzleHouseholdRepository", async () => {
+    const createdAt = new Date("2026-01-15T12:30:00.000Z");
+    const companionRow = {
+      id: "55555555-5555-4555-8555-555555555551",
+      slug: "chef-fox",
+      name: "Zorro Chef",
+      affinityCategory: "Cocina",
+      bonusRate: 0.2,
+    };
+    const memberARow = {
+      id: MEMBER_ID,
+      householdId: HOUSEHOLD_ID,
+      userId: USER_A_ID,
+      displayName: "Ana",
+      companionId: companionRow.id,
+      companionChangedAt: createdAt,
+      xp: 30,
+      coins: 15,
+    };
+    const memberBRow = {
+      id: "66666666-6666-4666-8666-666666666666",
+      householdId: HOUSEHOLD_ID,
+      userId: USER_B_ID,
+      displayName: "Carlos",
+      companionId: null,
+      companionChangedAt: null,
+      xp: 0,
+      coins: 0,
+    };
+    const householdRow = {
+      id: HOUSEHOLD_ID,
+      name: "Casa López",
+      inviteCode: "ABCD1234",
+      createdAt,
+    };
+
+    const leftJoinSpy = vi.fn(() => ({
+      where: async () => [
+        { member: memberARow, companion: companionRow },
+        { member: memberBRow, companion: null },
+      ],
+    }));
+
+    let getSelectCall = 0;
+    const getMockDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              getSelectCall += 1;
+              if (getSelectCall === 1) {
+                return [memberARow];
+              }
+              return [householdRow];
+            },
+          }),
+          leftJoin: leftJoinSpy,
+        }),
+      }),
+    } as unknown as Database;
+
+    const getRepo = createDrizzleHouseholdRepository(() => getMockDb);
+    const meResult = await getRepo.getByUserId(USER_A_ID);
+
+    expect(leftJoinSpy).toHaveBeenCalledTimes(1);
+    expect(meResult?.members[0]?.companion).toEqual({
+      ...companionRow,
+      affinityCategory: "Cocina",
+    });
+    expect(meResult?.members[1]?.companion).toBeNull();
+
+    let joinSelectCall = 0;
+    const joinMockDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              joinSelectCall += 1;
+              if (joinSelectCall === 1) {
+                return [];
+              }
+              return [householdRow];
+            },
+          }),
+          leftJoin: leftJoinSpy,
+        }),
+      }),
+      insert: () => ({
+        values: async () => undefined,
+      }),
+    } as unknown as Database;
+
+    const joinRepo = createDrizzleHouseholdRepository(() => joinMockDb);
+    const joinResult = await joinRepo.joinByInviteCode({
+      userId: USER_B_ID,
+      inviteCode: "ABCD1234",
+      displayName: "Carlos",
+    });
+
+    expect(leftJoinSpy).toHaveBeenCalledTimes(2);
+    expect(joinResult.members[0]?.companion).toEqual({
+      ...companionRow,
+      affinityCategory: "Cocina",
+    });
+    expect(joinResult.members[1]?.companion).toBeNull();
+  });
 });

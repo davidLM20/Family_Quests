@@ -33,7 +33,7 @@ export function CategoryFilterBar({
           >
             <span>{filter}</span>
             <span
-              className={`rounded-full px-2 py-0.5 text-xs font-extrabold tabular-nums ${
+              className={`rounded-full px-2 py-1 text-xs font-extrabold tabular-nums ${
                 isSelected
                   ? "bg-[#1E5400] text-white"
                   : "bg-slate-100 text-slate-700"

@@ -103,6 +103,7 @@ export function TaskPoolSection({
   }, []);
 
   const clearFeedback = () => {
+    feedbackTokenRef.current += 1;
     if (feedbackTimerRef.current !== null) {
       clearTimeout(feedbackTimerRef.current);
       feedbackTimerRef.current = null;
@@ -116,6 +117,7 @@ export function TaskPoolSection({
       clearTimeout(feedbackTimerRef.current);
     }
     feedbackTimerRef.current = setTimeout(() => {
+      feedbackTokenRef.current += 1;
       setFeedback(null);
       feedbackTimerRef.current = null;
     }, FEEDBACK_DURATION_MS);
@@ -526,7 +528,7 @@ export function TaskPoolSection({
                               {task.title}
                             </span>
                             <span
-                              className={`rounded-full px-3 py-0.5 text-xs font-bold ${CATEGORY_BADGE_CLASSES[task.category]}`}
+                              className={`rounded-full px-3 py-1 text-xs font-bold ${CATEGORY_BADGE_CLASSES[task.category]}`}
                             >
                               {task.category}
                             </span>
@@ -538,7 +540,7 @@ export function TaskPoolSection({
                           </span>
                         </span>
 
-                        <span className="shrink-0 rounded-xl bg-[#2E7D00] px-3 py-1.5 text-xs font-extrabold text-white tabular-nums">
+                        <span className="shrink-0 rounded-xl bg-[#2E7D00] px-3 py-2 text-xs font-extrabold text-white tabular-nums">
                           +{expectedPoints.pointsEarned} pts
                         </span>
                       </button>
@@ -550,7 +552,7 @@ export function TaskPoolSection({
                               {task.title}
                             </p>
                             <span
-                              className={`rounded-full px-3 py-0.5 text-xs font-bold ${CATEGORY_BADGE_CLASSES[task.category]}`}
+                              className={`rounded-full px-3 py-1 text-xs font-bold ${CATEGORY_BADGE_CLASSES[task.category]}`}
                             >
                               {task.category}
                             </span>

@@ -172,5 +172,21 @@ describe("task-view helpers", () => {
     expect(withoutBonus.ariaAnnouncement).toBe(
       "Barrer sala completada: +20 pts.",
     );
+
+    const zeroRateBonus = buildCompletionFeedback({
+      task: kitchenTask,
+      points: {
+        pointsEarned: 15,
+        bonusApplied: true,
+        appliedBonusRate: 0,
+      },
+      companion: null,
+    });
+    expect(zeroRateBonus.bonusApplied).toBe(false);
+    expect(zeroRateBonus.bonusLabel).toBeNull();
+    expect(zeroRateBonus.companionReaction).toBeNull();
+    expect(zeroRateBonus.ariaAnnouncement).toBe(
+      "Lavar platos completada: +15 pts.",
+    );
   });
 });

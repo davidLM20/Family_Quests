@@ -64,8 +64,16 @@ function mapHousehold(row: typeof households.$inferSelect): Household {
   };
 }
 
-function mapCompanion(
-  row: typeof companions.$inferSelect | null,
+export interface CompanionRowLike {
+  id: string;
+  slug: string;
+  name: string;
+  affinityCategory: string;
+  bonusRate: number;
+}
+
+export function mapCompanionSummary(
+  row: CompanionRowLike | null | undefined,
 ): CompanionSummary | null {
   if (!row) {
     return null;
@@ -176,7 +184,7 @@ export function createDrizzleHouseholdRepository(
       return {
         household: mapHousehold(household),
         members: householdMembers.map((row) =>
-          mapMember(row.member, mapCompanion(row.companion)),
+          mapMember(row.member, mapCompanionSummary(row.companion)),
         ),
       };
     },
@@ -293,7 +301,7 @@ export function createDrizzleHouseholdRepository(
       return {
         household: mapHousehold(household),
         members: householdMembers.map((row) =>
-          mapMember(row.member, mapCompanion(row.companion)),
+          mapMember(row.member, mapCompanionSummary(row.companion)),
         ),
       };
     },

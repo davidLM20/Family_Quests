@@ -161,6 +161,10 @@ describe("TaskPoolSection", () => {
       </QueryClientProvider>,
     );
 
+    const initialStatusNode = screen.getByRole("status");
+    expect(initialStatusNode.getAttribute("aria-live")).toBe("polite");
+    expect(initialStatusNode.textContent).toBe("");
+
     const cocinaButton = await screen.findByRole("button", {
       name: /^Lavar platos/i,
     });
@@ -175,11 +179,14 @@ describe("TaskPoolSection", () => {
       coins: 43,
     });
 
-    // Toast accesible con +18 pts y reacción del compañero
+    // Región aria-live persistente (mismo nodo) sin duplicar el anuncio ni incluir el botón Cerrar
     const status = screen.getByRole("status");
+    expect(status).toBe(initialStatusNode);
     expect(status.getAttribute("aria-live")).toBe("polite");
     expect(status.textContent).toContain("+18 pts");
     expect(status.textContent).toContain("+20% · Zorro Chef");
+    expect(status.textContent).not.toContain("Cerrar");
+    expect(status.textContent?.match(/\+18 pts/g)).toHaveLength(1);
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -196,6 +203,7 @@ describe("TaskPoolSection", () => {
 
     await waitFor(() => {
       const updatedStatus = screen.getByRole("status");
+      expect(updatedStatus).toBe(initialStatusNode);
       expect(updatedStatus.textContent).toContain("+20 pts");
       expect(updatedStatus.textContent).not.toContain("+20% · Zorro Chef");
     });
@@ -204,6 +212,93 @@ describe("TaskPoolSection", () => {
     expect(container.querySelector("button button")).toBeNull();
     expect(container.innerHTML).not.toContain("shadow-lg");
     expect(container.innerHTML).not.toContain("shadow-xl");
+  });
+
+  it("no reabre el toast descartado manualmente si POST /tasks/:id/complete resuelve después", async () => {
+    let resolveComplete: ((res: Response) => void) | null = null;
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/tasks?") && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ tasks: TASKS });
+      }
+      if (url.endsWith(`/tasks/${TASK_COCINA_ID}/complete`)) {
+        return new Promise<Response>((resolve) => {
+          resolveComplete = resolve;
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const queryClient = createQueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TaskPoolSection
+          apiUrl="https://api.example.test"
+          accessToken="token-123"
+          householdId={HOUSEHOLD_ID}
+          currentMember={CURRENT_MEMBER}
+          onBalanceChange={vi.fn()}
+          fetchImpl={fetchMock}
+        />
+      </QueryClientProvider>,
+    );
+
+    const cocinaButton = await screen.findByRole("button", {
+      name: /^Lavar platos/i,
+    });
+    fireEvent.click(cocinaButton);
+
+    const dismissButton = screen.getByRole("button", {
+      name: "Cerrar notificación",
+    });
+    fireEvent.click(dismissButton);
+
+    expect(
+      screen.queryByRole("button", { name: "Cerrar notificación" }),
+    ).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("");
+
+    const payload: CompleteTaskResponse = {
+      task: TASKS[0] as Task,
+      taskLog: {
+        id: "66666666-6666-4666-8666-666666666661",
+        taskId: TASK_COCINA_ID,
+        memberId: MEMBER_ID,
+        pointsEarned: 18,
+        coinsEarned: 18,
+        completedAt: TIMESTAMP,
+      },
+      points: {
+        basePoints: 15,
+        appliedBonusRate: 0.2,
+        bonusApplied: true,
+        bonusPoints: 3,
+        pointsEarned: 18,
+        coinsEarned: 18,
+      },
+      member: {
+        ...CURRENT_MEMBER,
+        xp: 68,
+        coins: 43,
+      },
+    };
+    const completeResolver = resolveComplete as
+      | ((res: Response) => void)
+      | null;
+    completeResolver?.(jsonResponse(payload, 201));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        `https://api.example.test/tasks/${TASK_COCINA_ID}/complete`,
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
+    // El toast descartado no debe volver a abrirse
+    expect(
+      screen.queryByRole("button", { name: "Cerrar notificación" }),
+    ).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("");
   });
 
   it("revierte el saldo y limpia el feedback mostrando alerta accesible cuando POST /tasks/:id/complete falla", async () => {

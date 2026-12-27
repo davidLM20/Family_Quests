@@ -1,7 +1,6 @@
 import {
   type CompanionSummary,
   calculateTaskPoints,
-  DEFAULT_COMPANION_BONUS_RATE,
   TASK_CATEGORIES,
   type Task,
   type TaskPointsResult,
@@ -73,7 +72,12 @@ export function buildCompletionFeedback({
   >;
   companion?: CompanionSummary | null;
 }): CompletionFeedbackModel {
-  if (!points.bonusApplied) {
+  const hasEffectiveBonus =
+    points.bonusApplied &&
+    Number.isFinite(points.appliedBonusRate) &&
+    points.appliedBonusRate > 0;
+
+  if (!hasEffectiveBonus) {
     return {
       taskId: task.id,
       taskTitle: task.title,
@@ -85,11 +89,7 @@ export function buildCompletionFeedback({
     };
   }
 
-  const effectiveRate =
-    points.appliedBonusRate > 0
-      ? points.appliedBonusRate
-      : (companion?.bonusRate ?? DEFAULT_COMPANION_BONUS_RATE);
-  const bonusPercent = Math.round(effectiveRate * 100);
+  const bonusPercent = Math.round(points.appliedBonusRate * 100);
   const bonusLabel = companion
     ? `+${bonusPercent}% · ${companion.name}`
     : `Bono +${bonusPercent}%`;

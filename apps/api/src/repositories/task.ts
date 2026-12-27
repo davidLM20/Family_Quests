@@ -3,7 +3,6 @@ import {
   type CompanionSummary,
   type CompleteTaskResponse,
   calculateTaskPoints,
-  companionSummarySchema,
   type ListTasksQuery,
   type Member,
   pointsToXp,
@@ -19,6 +18,7 @@ import {
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { Database } from "../db/index.js";
 import { companions, members, taskLogs, tasks } from "../db/schema.js";
+import { mapCompanionSummary } from "./household.js";
 
 export class HouseholdMembershipRequiredError extends Error {
   constructor() {
@@ -99,22 +99,6 @@ function mapTaskLog(row: typeof taskLogs.$inferSelect): TaskLog {
     coinsEarned: row.coinsEarned,
     completedAt: row.completedAt.toISOString(),
   };
-}
-
-function mapCompanionSummary(
-  row: CompanionRecord | null | undefined,
-): CompanionSummary | null {
-  if (!row) {
-    return null;
-  }
-  const parsed = companionSummarySchema.safeParse({
-    id: row.id,
-    slug: row.slug,
-    name: row.name,
-    affinityCategory: row.affinityCategory,
-    bonusRate: row.bonusRate,
-  });
-  return parsed.success ? parsed.data : null;
 }
 
 function mapMember(
