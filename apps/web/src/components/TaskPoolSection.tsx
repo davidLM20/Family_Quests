@@ -50,6 +50,7 @@ export interface TaskPoolSectionProps {
   currentMember: Member | null;
   members?: ReadonlyArray<Member>;
   onBalanceChange: (memberId: string, balance: MemberBalance) => void;
+  onTaskCelebration?: () => void;
   fetchImpl?: typeof fetch;
 }
 
@@ -60,6 +61,7 @@ export function TaskPoolSection({
   currentMember,
   members,
   onBalanceChange,
+  onTaskCelebration,
   fetchImpl,
 }: TaskPoolSectionProps) {
   const equippedCompanion = currentMember?.companion ?? null;
@@ -296,6 +298,7 @@ export function TaskPoolSection({
 
     completeTaskMutation.mutate(task, {
       onSuccess: (response) => {
+        onTaskCelebration?.();
         if (feedbackTokenRef.current === attemptToken) {
           const companionForFeedback =
             response.member.companion !== undefined
@@ -377,6 +380,9 @@ export function TaskPoolSection({
       { taskId: task.id, itemId: item.id, completed },
       {
         onSuccess: (response) => {
+          if (response.progress.isCompleted) {
+            onTaskCelebration?.();
+          }
           if (feedbackTokenRef.current !== attemptToken) {
             return;
           }

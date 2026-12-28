@@ -212,6 +212,22 @@ export function App() {
                   };
                 })
               }
+              onMemberChange={(updatedMember) =>
+                setHouseholdState((prev) => {
+                  if (prev.status !== "ready") {
+                    return prev;
+                  }
+                  return {
+                    status: "ready",
+                    data: {
+                      ...prev.data,
+                      members: prev.data.members.map((member) =>
+                        member.id === updatedMember.id ? updatedMember : member,
+                      ),
+                    },
+                  };
+                })
+              }
               onSignOut={handleSignOut}
             />
           )}
