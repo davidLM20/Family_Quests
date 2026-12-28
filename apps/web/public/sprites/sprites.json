@@ -1,0 +1,31 @@
+{
+  "sprites": [
+    {
+      "id": "mossowl",
+      "name": "Búho de musgo",
+      "src": "/sprites/mossowl.png",
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "frames": 4,
+      "fps": 4
+    },
+    {
+      "id": "emberwolf",
+      "name": "Lobo de brasas",
+      "src": "/sprites/emberwolf.png",
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "frames": 4,
+      "fps": 5
+    },
+    {
+      "id": "irondrake",
+      "name": "Dragón de hierro",
+      "src": "/sprites/irondrake.png",
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "frames": 4,
+      "fps": 4
+    }
+  ]
+}
