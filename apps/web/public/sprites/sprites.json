@@ -1,36 +1,27 @@
 {
   "sprites": [
     {
-      "id": "penguin",
-      "name": "Pingüino curioso",
-      "src": "/sprites/penguin.png",
+      "id": "mossowl",
+      "name": "Búho de musgo",
+      "src": "/sprites/mossowl.png",
       "frameWidth": 128,
       "frameHeight": 128,
       "frames": 4,
       "fps": 4
     },
     {
-      "id": "cat",
-      "name": "Gato tranquilo",
-      "src": "/sprites/cat.png",
-      "frameWidth": 128,
-      "frameHeight": 128,
-      "frames": 4,
-      "fps": 3
-    },
-    {
-      "id": "fox",
-      "name": "Zorro enérgico",
-      "src": "/sprites/fox.png",
+      "id": "emberwolf",
+      "name": "Lobo de brasas",
+      "src": "/sprites/emberwolf.png",
       "frameWidth": 128,
       "frameHeight": 128,
       "frames": 4,
       "fps": 5
     },
     {
-      "id": "bear",
-      "name": "Oso amigable",
-      "src": "/sprites/bear.png",
+      "id": "irondrake",
+      "name": "Dragón de hierro",
+      "src": "/sprites/irondrake.png",
       "frameWidth": 128,
       "frameHeight": 128,
       "frames": 4,
