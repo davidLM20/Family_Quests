@@ -5,6 +5,7 @@ import type {
   CompleteTaskResponse,
   EquipCompanionResponse,
   HouseholdDetailResponse,
+  SpriteManifest,
   Task,
 } from "@family-quests/shared";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -25,7 +26,40 @@ const MEMBER_ID = "22222222-2222-4222-8222-222222222222";
 const USER_ID = "33333333-3333-4333-8333-333333333333";
 const COMPANION_ID = "44444444-4444-4444-8444-444444444444";
 const TASK_ID = "55555555-5555-4555-8555-555555555551";
+const SECOND_TASK_ID = "55555555-5555-4555-8555-555555555552";
 const TIMESTAMP = "2026-01-15T12:30:00.000Z";
+
+const SPRITE_MANIFEST: SpriteManifest = {
+  sprites: [
+    {
+      id: "emberwolf",
+      name: "Lobo de brasas",
+      src: "/sprites/emberwolf.png",
+      frameWidth: 128,
+      frameHeight: 128,
+      frames: 4,
+      fps: 5,
+    },
+    {
+      id: "mossowl",
+      name: "Búho de musgo",
+      src: "/sprites/mossowl.png",
+      frameWidth: 128,
+      frameHeight: 128,
+      frames: 4,
+      fps: 4,
+    },
+    {
+      id: "irondrake",
+      name: "Dragón de hierro",
+      src: "/sprites/irondrake.png",
+      frameWidth: 128,
+      frameHeight: 128,
+      frames: 4,
+      fps: 4,
+    },
+  ],
+};
 
 const INITIAL_MEMBER = {
   id: MEMBER_ID,
@@ -62,6 +96,18 @@ const TASK_COCINA: Task = {
   category: "Cocina",
   type: "simple",
   basePoints: 15,
+  status: "active",
+  createdAt: TIMESTAMP,
+  updatedAt: TIMESTAMP,
+};
+
+const SECOND_TASK_COCINA: Task = {
+  id: SECOND_TASK_ID,
+  householdId: HOUSEHOLD_ID,
+  title: "Secar ollas",
+  category: "Cocina",
+  type: "simple",
+  basePoints: 10,
   status: "active",
   createdAt: TIMESTAMP,
   updatedAt: TIMESTAMP,
@@ -124,6 +170,9 @@ describe("HouseholdView", () => {
   it("muestra encabezado compacto con nivel/XP/monedas y compañero equipado, y actualiza progreso al completar en 1-tap", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);
+      if (url.endsWith("/sprites/sprites.json")) {
+        return jsonResponse(SPRITE_MANIFEST);
+      }
       if (url.includes("/tasks?") && (!init?.method || init.method === "GET")) {
         return jsonResponse({ tasks: [TASK_COCINA] });
       }
@@ -186,7 +235,7 @@ describe("HouseholdView", () => {
     expect(container.innerHTML).not.toContain("shadow-xl");
   });
 
-  it("inicia en Tareas, permite equipar Lobo de brasas en Compañeros, muestra sprite idle y dispara celebrate con bono +20% al completar en 1-tap", async () => {
+  it("inicia en Tareas, equipa Lobo de brasas, consume sprites.json y reinicia celebrate en completados consecutivos en < 1s", async () => {
     const emberwolf: CompanionSummary = {
       id: "00000000-0000-4000-8000-000000000001",
       slug: "emberwolf",
@@ -209,8 +258,11 @@ describe("HouseholdView", () => {
 
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);
+      if (url.endsWith("/sprites/sprites.json")) {
+        return jsonResponse(SPRITE_MANIFEST);
+      }
       if (url.includes("/tasks?") && (!init?.method || init.method === "GET")) {
-        return jsonResponse({ tasks: [TASK_COCINA] });
+        return jsonResponse({ tasks: [TASK_COCINA, SECOND_TASK_COCINA] });
       }
       if (
         url.endsWith("/companions") &&
@@ -261,6 +313,36 @@ describe("HouseholdView", () => {
         };
         return jsonResponse(payload, 201);
       }
+      if (url.endsWith(`/tasks/${SECOND_TASK_ID}/complete`)) {
+        const payload: CompleteTaskResponse = {
+          task: SECOND_TASK_COCINA,
+          taskLog: {
+            id: "66666666-6666-4666-8666-666666666663",
+            taskId: SECOND_TASK_ID,
+            memberId: MEMBER_ID,
+            pointsEarned: 12,
+            coinsEarned: 12,
+            completedAt: TIMESTAMP,
+          },
+          points: {
+            basePoints: 10,
+            appliedBonusRate: 0.2,
+            bonusApplied: true,
+            bonusPoints: 2,
+            pointsEarned: 12,
+            coinsEarned: 12,
+          },
+          member: {
+            ...memberWithoutCompanion,
+            companionId: emberwolf.id,
+            companionChangedAt: TIMESTAMP,
+            companion: emberwolf,
+            xp: 30,
+            coins: 30,
+          },
+        };
+        return jsonResponse(payload, 201);
+      }
       throw new Error(`Unexpected fetch: ${url}`);
     });
 
@@ -290,24 +372,41 @@ describe("HouseholdView", () => {
       expect(screen.getByRole("button", { name: "Equipado" })).toBeTruthy();
     });
 
-    // Volver a Tareas y verificar sprite idle en encabezado
+    // Volver a Tareas y verificar sprite idle en encabezado con fps del manifiesto
     fireEvent.click(screen.getByRole("button", { name: "Tareas" }));
-    const headerSprite = await screen.findByRole("img", {
-      name: "Lobo de brasas",
+    await waitFor(() => {
+      const headerSprite = screen.getByRole("img", { name: "Lobo de brasas" });
+      expect(headerSprite.getAttribute("data-sprite-state")).toBe("idle");
+      expect(headerSprite.style.imageRendering).toBe("pixelated");
+      expect(headerSprite.style.getPropertyValue("--sprite-fps")).toBe("5");
     });
-    expect(headerSprite.getAttribute("data-sprite-state")).toBe("idle");
-    expect(headerSprite.style.imageRendering).toBe("pixelated");
 
-    // Completar tarea de Cocina en 1-tap -> aplica +20% (18 pts) y activa celebrate
-    const taskButton = await screen.findByRole("button", {
+    // Completar tarea 1 de Cocina en 1-tap -> aplica +20% (18 pts) y activa celebrate
+    const firstTaskButton = await screen.findByRole("button", {
       name: /^Lavar platos/i,
     });
-    fireEvent.click(taskButton);
+    fireEvent.click(firstTaskButton);
 
+    let firstCelebrateNode: HTMLElement | null = null;
     await waitFor(() => {
       expect(screen.getAllByText("18 XP").length).toBeGreaterThan(0);
-      expect(headerSprite.getAttribute("data-sprite-state")).toBe("celebrate");
-      expect(headerSprite.className).toContain("companion-sprite--celebrate");
+      const sprite = screen.getByRole("img", { name: "Lobo de brasas" });
+      expect(sprite.getAttribute("data-sprite-state")).toBe("celebrate");
+      expect(sprite.className).toContain("companion-sprite--celebrate");
+      firstCelebrateNode = sprite;
+    });
+
+    // Completar tarea 2 consecutiva antes de 1s -> remonta el sprite para reiniciar celebrate
+    const secondTaskButton = await screen.findByRole("button", {
+      name: /^Secar ollas/i,
+    });
+    fireEvent.click(secondTaskButton);
+
+    await waitFor(() => {
+      expect(screen.getAllByText("30 XP").length).toBeGreaterThan(0);
+      const sprite = screen.getByRole("img", { name: "Lobo de brasas" });
+      expect(sprite.getAttribute("data-sprite-state")).toBe("celebrate");
+      expect(sprite).not.toBe(firstCelebrateNode);
     });
 
     expect(container.querySelector("button button")).toBeNull();

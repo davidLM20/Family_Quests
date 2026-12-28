@@ -1,39 +1,8 @@
 import type {
-  CompanionSlug,
   SpriteAnimationState,
   SpriteDefinition,
 } from "@family-quests/shared";
 import type { CSSProperties } from "react";
-
-const DEFAULT_SPRITE_CONFIG: Record<CompanionSlug, SpriteDefinition> = {
-  emberwolf: {
-    id: "emberwolf",
-    name: "Lobo de brasas",
-    src: "/sprites/emberwolf.png",
-    frameWidth: 128,
-    frameHeight: 128,
-    frames: 4,
-    fps: 5,
-  },
-  mossowl: {
-    id: "mossowl",
-    name: "Búho de musgo",
-    src: "/sprites/mossowl.png",
-    frameWidth: 128,
-    frameHeight: 128,
-    frames: 4,
-    fps: 4,
-  },
-  irondrake: {
-    id: "irondrake",
-    name: "Dragón de hierro",
-    src: "/sprites/irondrake.png",
-    frameWidth: 128,
-    frameHeight: 128,
-    frames: 4,
-    fps: 4,
-  },
-};
 
 function resolveSpriteDefinition(
   slug: string,
@@ -49,18 +18,8 @@ function resolveSpriteDefinition(
     };
   }
 
-  if (slug in DEFAULT_SPRITE_CONFIG) {
-    const config = DEFAULT_SPRITE_CONFIG[slug as CompanionSlug];
-    return {
-      src: config.src,
-      frames: config.frames,
-      fps: config.fps,
-      label: name ?? config.name,
-    };
-  }
-
   return {
-    src: `/sprites/${slug}.png`,
+    src: `/sprites/${encodeURIComponent(slug)}.png`,
     frames: 4,
     fps: 4,
     label: name ?? slug,

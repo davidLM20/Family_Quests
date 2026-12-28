@@ -5,6 +5,7 @@ import {
   type SpriteAnimationState,
 } from "@family-quests/shared";
 import { useEffect, useRef, useState } from "react";
+import { useSpriteManifest } from "../hooks/useCompanions.js";
 import type { MemberBalance } from "../hooks/useTasks.js";
 import { CompanionSprite } from "./CompanionSprite.js";
 import { CompanionsSection } from "./CompanionsSection.js";
@@ -38,6 +39,7 @@ export function HouseholdView({
   const [copied, setCopied] = useState(false);
   const [activeTab, setActiveTab] = useState<HouseholdViewTab>("tasks");
   const [spriteState, setSpriteState] = useState<SpriteAnimationState>("idle");
+  const [celebrationCount, setCelebrationCount] = useState(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const celebrateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -47,6 +49,11 @@ export function HouseholdView({
     ? calculateMemberProgress(currentMember.xp)
     : null;
   const equippedCompanion = currentMember?.companion ?? null;
+  const spriteManifestQuery = useSpriteManifest(
+    fetchImpl,
+    equippedCompanion !== null,
+  );
+  const spritesBySlug = spriteManifestQuery.data ?? {};
 
   useEffect(() => {
     return () => {
@@ -64,6 +71,7 @@ export function HouseholdView({
       return;
     }
     setSpriteState("celebrate");
+    setCelebrationCount((count) => count + 1);
     if (celebrateTimerRef.current !== null) {
       clearTimeout(celebrateTimerRef.current);
     }
@@ -96,8 +104,14 @@ export function HouseholdView({
           <div className="flex min-w-0 items-center gap-3">
             {equippedCompanion && (
               <CompanionSprite
+                key={
+                  spriteState === "celebrate"
+                    ? `${equippedCompanion.slug}-celebrate-${celebrationCount}`
+                    : `${equippedCompanion.slug}-idle`
+                }
                 slug={equippedCompanion.slug}
                 name={equippedCompanion.name}
+                sprite={spritesBySlug[equippedCompanion.slug]}
                 state={spriteState}
                 size={48}
               />

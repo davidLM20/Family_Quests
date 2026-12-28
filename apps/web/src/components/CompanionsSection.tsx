@@ -44,7 +44,7 @@ export function CompanionsSection({
     null,
   );
 
-  const { companionsQuery, equipMutation } = useCompanions({
+  const { companionsQuery, spritesBySlug, equipMutation } = useCompanions({
     apiUrl,
     accessToken,
     fetchImpl,
@@ -56,7 +56,7 @@ export function CompanionsSection({
   const currentTime = now();
 
   const cooldownCheck =
-    currentCompanionId !== null && companionChangedAt !== null
+    companionChangedAt !== null
       ? canChangeCompanion({
           currentCompanionId,
           targetCompanionId: "__other__",
@@ -190,6 +190,7 @@ export function CompanionsSection({
                   <CompanionSprite
                     slug={companion.slug}
                     name={companion.name}
+                    sprite={spritesBySlug[companion.slug]}
                     state="idle"
                     size={72}
                   />
