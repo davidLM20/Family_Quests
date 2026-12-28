@@ -1,5 +1,54 @@
 @import "tailwindcss";
 
+.companion-sprite {
+  width: var(--sprite-size, 64px);
+  height: var(--sprite-size, 64px);
+  background-repeat: no-repeat;
+  background-size: calc(var(--sprite-size, 64px) * var(--sprite-frames, 4))
+    var(--sprite-size, 64px);
+  background-position: 0 0;
+  image-rendering: pixelated;
+}
+
+@keyframes companion-sprite-strip {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: calc(
+        var(--sprite-size, 64px) *
+        var(--sprite-frames, 4) *
+        -1
+      )
+      0;
+  }
+}
+
+@keyframes companion-sprite-celebrate-hop {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.companion-sprite--idle {
+  animation-name: companion-sprite-strip;
+  animation-duration: calc(var(--sprite-frames, 4) / var(--sprite-fps, 4) * 1s);
+  animation-timing-function: steps(var(--sprite-frames, 4), end);
+  animation-iteration-count: infinite;
+}
+
+.companion-sprite--celebrate {
+  animation-name: companion-sprite-strip, companion-sprite-celebrate-hop;
+  animation-duration:
+    calc(var(--sprite-frames, 4) / var(--sprite-fps, 4) * 1s), 0.5s;
+  animation-timing-function: steps(var(--sprite-frames, 4), end), ease-out;
+  animation-iteration-count: 1, 2;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -8,5 +57,13 @@
     animation-iteration-count: 1;
     transition-duration: 0.01ms;
     scroll-behavior: auto;
+  }
+
+  .companion-sprite,
+  .companion-sprite--idle,
+  .companion-sprite--celebrate {
+    animation: none;
+    background-position: 0 0;
+    transform: none;
   }
 }

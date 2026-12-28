@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 
 import type {
+  CompanionSummary,
   CompleteTaskResponse,
+  EquipCompanionResponse,
   HouseholdDetailResponse,
   Task,
 } from "@family-quests/shared";
@@ -72,8 +74,14 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function StatefulHouseholdHarness({ fetchImpl }: { fetchImpl: typeof fetch }) {
-  const [detail, setDetail] = useState(INITIAL_DETAIL);
+function StatefulHouseholdHarness({
+  fetchImpl,
+  initialDetail = INITIAL_DETAIL,
+}: {
+  fetchImpl: typeof fetch;
+  initialDetail?: HouseholdDetailResponse;
+}) {
+  const [detail, setDetail] = useState(initialDetail);
   const [queryClient] = useState(() => createQueryClient());
 
   return (
@@ -91,6 +99,14 @@ function StatefulHouseholdHarness({ fetchImpl }: { fetchImpl: typeof fetch }) {
               member.id === memberId
                 ? { ...member, xp: balance.xp, coins: balance.coins }
                 : member,
+            ),
+          }));
+        }}
+        onMemberChange={(updatedMember) => {
+          setDetail((prev) => ({
+            ...prev,
+            members: prev.members.map((member) =>
+              member.id === updatedMember.id ? updatedMember : member,
             ),
           }));
         }}
@@ -163,6 +179,135 @@ describe("HouseholdView", () => {
       expect(screen.getByText("Nivel 2")).toBeTruthy();
       expect(screen.getAllByText("108 XP").length).toBeGreaterThan(0);
       expect(screen.getAllByText("58 monedas").length).toBeGreaterThan(0);
+    });
+
+    expect(container.querySelector("button button")).toBeNull();
+    expect(container.innerHTML).not.toContain("shadow-lg");
+    expect(container.innerHTML).not.toContain("shadow-xl");
+  });
+
+  it("inicia en Tareas, permite equipar Lobo de brasas en Compañeros, muestra sprite idle y dispara celebrate con bono +20% al completar en 1-tap", async () => {
+    const emberwolf: CompanionSummary = {
+      id: "00000000-0000-4000-8000-000000000001",
+      slug: "emberwolf",
+      name: "Lobo de brasas",
+      affinityCategory: "Cocina",
+      bonusRate: 0.2,
+    };
+    const memberWithoutCompanion = {
+      ...INITIAL_MEMBER,
+      companionId: null,
+      companionChangedAt: null,
+      xp: 0,
+      coins: 0,
+      companion: null,
+    };
+    const detailWithoutCompanion: HouseholdDetailResponse = {
+      household: INITIAL_DETAIL.household,
+      members: [memberWithoutCompanion],
+    };
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/tasks?") && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ tasks: [TASK_COCINA] });
+      }
+      if (
+        url.endsWith("/companions") &&
+        (!init?.method || init.method === "GET")
+      ) {
+        return jsonResponse({ companions: [emberwolf] });
+      }
+      if (url.endsWith("/companions/equip") && init?.method === "PATCH") {
+        const payload: EquipCompanionResponse = {
+          member: {
+            ...memberWithoutCompanion,
+            companionId: emberwolf.id,
+            companionChangedAt: TIMESTAMP,
+            companion: emberwolf,
+          },
+          companion: emberwolf,
+          nextChangeAllowedAt: "2026-01-19T00:00:00.000Z",
+        };
+        return jsonResponse(payload, 200);
+      }
+      if (url.endsWith(`/tasks/${TASK_ID}/complete`)) {
+        const payload: CompleteTaskResponse = {
+          task: TASK_COCINA,
+          taskLog: {
+            id: "66666666-6666-4666-8666-666666666662",
+            taskId: TASK_ID,
+            memberId: MEMBER_ID,
+            pointsEarned: 18,
+            coinsEarned: 18,
+            completedAt: TIMESTAMP,
+          },
+          points: {
+            basePoints: 15,
+            appliedBonusRate: 0.2,
+            bonusApplied: true,
+            bonusPoints: 3,
+            pointsEarned: 18,
+            coinsEarned: 18,
+          },
+          member: {
+            ...memberWithoutCompanion,
+            companionId: emberwolf.id,
+            companionChangedAt: TIMESTAMP,
+            companion: emberwolf,
+            xp: 18,
+            coins: 18,
+          },
+        };
+        return jsonResponse(payload, 201);
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { container } = render(
+      <StatefulHouseholdHarness
+        fetchImpl={fetchMock}
+        initialDetail={detailWithoutCompanion}
+      />,
+    );
+
+    // Vista inicial es Tareas y no consulta /companions todavía
+    expect(screen.getByRole("heading", { name: "Tareas de hoy" })).toBeTruthy();
+    expect(
+      fetchMock.mock.calls.some(([input]) =>
+        String(input).endsWith("/companions"),
+      ),
+    ).toBe(false);
+
+    // Cambiar a vista secundaria Compañeros y equipar Lobo de brasas
+    fireEvent.click(screen.getByRole("button", { name: "Compañeros" }));
+    await waitFor(() => {
+      expect(screen.getByText("Lobo de brasas")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Equipar" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Equipado" })).toBeTruthy();
+    });
+
+    // Volver a Tareas y verificar sprite idle en encabezado
+    fireEvent.click(screen.getByRole("button", { name: "Tareas" }));
+    const headerSprite = await screen.findByRole("img", {
+      name: "Lobo de brasas",
+    });
+    expect(headerSprite.getAttribute("data-sprite-state")).toBe("idle");
+    expect(headerSprite.style.imageRendering).toBe("pixelated");
+
+    // Completar tarea de Cocina en 1-tap -> aplica +20% (18 pts) y activa celebrate
+    const taskButton = await screen.findByRole("button", {
+      name: /^Lavar platos/i,
+    });
+    fireEvent.click(taskButton);
+
+    await waitFor(() => {
+      expect(screen.getAllByText("18 XP").length).toBeGreaterThan(0);
+      expect(headerSprite.getAttribute("data-sprite-state")).toBe("celebrate");
+      expect(headerSprite.className).toContain("companion-sprite--celebrate");
     });
 
     expect(container.querySelector("button button")).toBeNull();
